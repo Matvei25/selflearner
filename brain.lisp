@@ -1,4 +1,4 @@
-;;; MARK v0.5 — chat interface (the brain lives in core.lisp)
+;;; MARK — chat interface (the brain lives in core.lisp)
 ;;; Run: ./run.sh
 ;;; Dialogue view: user: ... / mark: ...
 
@@ -11,7 +11,7 @@
 (load-personas)
 (load-agent-state)
 
-(say :banner)
+(say :banner *version*)
 
 (loop for line = (read-line *standard-input* nil nil) while line do
   (let ((l (string-trim '(#\Newline #\Space) line)))

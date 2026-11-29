@@ -139,7 +139,7 @@
        :no-tool "no such tool. !help~%"
        :format-remember "format: !remember question => answer~%"
        :absorbed "absorbed~%"
-       :help-head "mark v0.9 — tools (call them lisp-style: (name ...)):~%"
+       :help-head "mark ~a — tools (call them lisp-style: (name ...)):~%"
        :help-foot1 "just talk — mark learns on his own. fix a guess: correct: answer~%"
        :help-foot2 "rate an answer: + (it worked, pin it) or - (it didn't, drop it)~%"
        :help-foot3 "persona: (persona name) to enable, (persona) to show, (persona -) to drop~%"
@@ -149,7 +149,7 @@
        :dream "dreamt: junk ~a · merged ~a · had ~a, now ~a~%"
        :yes "on"
        :no "off"
-       :banner "mark v0.9 — i learn on my own. !help — tools. (persona name) — persona. language en|ru|zh|ar — language.~%"
+       :banner "mark ~a — i learn on my own. !help — tools. (persona name) — persona. language en|ru|zh|ar — language.~%"
        :tool-hints (:remember "remember a pair: (remember question => answer)"
                     :recall "look up: (recall question)"
                     :improvise "generate a phrase: (improvise [seed])"
@@ -252,7 +252,7 @@
        :no-tool "нет такого инструмента. !help~%"
        :format-remember "формат: !remember вопрос => ответ~%"
        :absorbed "впитал~%"
-       :help-head "марк v0.9 — инструменты (вызывай как в лиспе: (имя ...)):~%"
+       :help-head "марк ~a — инструменты (вызывай как в лиспе: (имя ...)):~%"
        :help-foot1 "просто болтай — марк сам учится. поправка после догадки: правильно: ответ~%"
        :help-foot2 "оценка ответа: + (сработало, закрепить) или - (не сработало, выбросить)~%"
        :help-foot3 "персона: (persona я) включить, (persona) показать, (persona -) снять~%"
@@ -262,7 +262,7 @@
        :dream "🌙 снилось: мусора ~a · слито ~a · было ~a, стало ~a~%"
        :yes "вкл"
        :no "выкл"
-       :banner "марк v0.9 — учусь сам. !help — инструменты. (persona я) — персонаж. language en|ru|zh|ar — язык.~%"
+       :banner "марк ~a — учусь сам. !help — инструменты. (persona я) — персонаж. language en|ru|zh|ar — язык.~%"
        :tool-hints (:remember "запомнить: (remember вопрос => ответ)"
                     :recall "поиск: (recall вопрос)"
                     :improvise "сгенерить: (improvise [слово])"
@@ -354,7 +354,7 @@
        :no-tool "没有这个工具。!help~%"
        :format-remember "格式：!remember 问题 => 答案~%"
        :absorbed "吸收了~%"
-       :help-head "马克 v0.9 — 工具（像 lisp 一样调用：(名字 ...)）：~%"
+       :help-head "马克 ~a — 工具（像 lisp 一样调用：(名字 ...)）：~%"
        :help-foot1 "随便聊 — 马克自己学习。修正猜测：correct: 答案~%"
        :help-foot2 "评价回答：+ 有用，- 没用~%"
        :help-foot3 "角色：(persona 名字) 开启，(persona) 查看，(persona -) 关闭~%"
@@ -364,7 +364,7 @@
        :dream "梦见了：垃圾 ~a · 合并 ~a · 原来 ~a，现在 ~a~%"
        :yes "开"
        :no "关"
-       :banner "马克 v0.9 — 我自己学习。!help — 工具。(persona 名字) — 角色。language en|ru|zh|ar — 语言。~%")))
+       :banner "马克 ~a — 我自己学习。!help — 工具。(persona 名字) — 角色。language en|ru|zh|ar — 语言。~%")))
 
   ;; ---------------------------------------------------------------- AR
   (cons :ar
@@ -420,7 +420,7 @@
        :no-tool "لا توجد أداة كهذه. !help~%"
        :format-remember "الصيغة: !remember سؤال => جواب~%"
        :absorbed "امتصصت~%"
-       :help-head "مارك v0.9 — الأدوات (استدعها كما في lisp: (الاسم ...)):~%"
+       :help-head "مارك ~a — الأدوات (استدعها كما في lisp: (الاسم ...)):~%"
        :help-foot1 "تحدث فقط — مارك يتعلم بنفسه. صحح تخمينا: правильно: جواب~%"
        :help-foot2 "قيّم الجواب: + نجح، - لم ينجح~%"
        :help-foot3 "شخصية: (persona الاسم) لتشغيلها، (persona) لعرضها، (persona -) لإيقافها~%"
@@ -430,7 +430,7 @@
        :dream "حلمت: مهملات ~a · دمج ~a · كان ~a، صار ~a~%"
        :yes "تشغيل"
        :no "إيقاف"
-       :banner "مارك v0.9 — أتعلم بنفسي. !help — الأدوات. (persona الاسم) — شخصية. language en|ru|zh|ar — اللغة.~%")))))
+       :banner "مارك ~a — أتعلم بنفسي. !help — الأدوات. (persona الاسم) — شخصية. language en|ru|zh|ar — اللغة.~%")))))
 
 ;; CJK rules must match normalize() output, which has ONE space between every
 ;; ideograph. Rewrite ZH keys once at load time instead of hand-padding them.

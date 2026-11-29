@@ -13,6 +13,7 @@
 (defvar *guess-count* 0)
 (defvar *last-q* nil)        ; last question, so a correction knows where to write
 (defvar *temperature* 1.2)   ; base generation temperature (>1 — more diverse)
+(defvar *version* "v1.1")             ; project version shown in banner/help
 (defvar *creativity* t)                ; v1.0: creativity bursts enabled?
 (defparameter *temp-spike* 0.6)        ; how much the temperature jumps in a burst
 (defparameter *temp-spike-chance* 0.18) ; burst probability per generation
@@ -401,7 +402,7 @@ brain — lisp (mark-fs/core.lisp) emits JSON, hands — python (fs_builder.py) 
     ("help"      "tool reference"                   help)))
 
 (defun help ()
-  (say :help-head)
+  (say :help-head *version*)
   (dolist (t* *tools*)
     (format t "  (~a ...) — ~a~%" (first t*) (or (tool-hint (first t*)) (second t*))))
   (say :help-foot1)
