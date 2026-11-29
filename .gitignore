@@ -1,6 +1,8 @@
 # рабочий мусор Марка — не в git
 corpus_*.txt
+corpus.txt
 memory_*.lisp
+memory.lisp
 persons.lisp
 rules.lisp
 *.fasl
