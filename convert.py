@@ -1,24 +1,24 @@
 #!/usr/bin/env python3
-"""convert.py — конвертер логов диалогов в датасеты и память Марка.
+"""convert.py — converter of dialogue logs into datasets and Mark's memory.
 
-Понимает два формата входа:
-  1) Сырой экспорт Telegram (result.json) — {"messages": [{"type","from","text"}, ...]}
-  2) Старый формат — список сессий [{"messages": [{"role","content"}, ...]}]
+Understands two input formats:
+  1) Raw Telegram export (result.json) — {"messages": [{"type","from","text"}, ...]}
+  2) Old format — a list of sessions [{"messages": [{"role","content"}, ...]}]
 
-Пары «вопрос → ответ» строятся по смене автора: сообщение и следующее за ним
-сообщение ДРУГОГО автора (неперекрывающиеся пары). Для одиночных диалогов
-берутся пары user -> assistant.
+"Question -> answer" pairs are built on author change: a message and the next
+message by a DIFFERENT author (non-overlapping pairs). For single-dialogue logs
+the user -> assistant pairs are used.
 
-Выход (с префиксом --out, по умолчанию "dataset"):
+Output (with the --out prefix, default "dataset"):
   <out>_sharegpt.json  — ShareGPT
   <out>_llama.txt      — ChatML (LLaMA)
-  <out>_lisp.lisp      — память Марка: (("вопрос" "ответ" nil 1.0) ...)
+  <out>_lisp.lisp      — Mark's memory: (("question" "answer" nil 1.0) ...)
 
-Запуск:
-  python3 convert.py                          # читает tg_logs.json рядом
-  python3 convert.py result.json              # любой вход
-  python3 convert.py result.json --out dump   # префикс выходных файлов
-  python3 convert.py result.json --names      # "Автор: текст" (полезно для групп)
+Usage:
+  python3 convert.py                          # reads tg_logs.json next to it
+  python3 convert.py result.json              # any input
+  python3 convert.py result.json --out dump   # prefix of the output files
+  python3 convert.py result.json --names      # "Author: text" (useful for groups)
 """
 import argparse
 import json
@@ -32,7 +32,7 @@ def _clean(s):
 
 
 def extract_text(t):
-    """Telegram: text бывает строкой или списком сущностей [{'type','text'}]"""
+    """Telegram: text is either a string or a list of entities [{'type','text'}]"""
     if isinstance(t, str):
         return t
     if isinstance(t, list):
@@ -47,7 +47,7 @@ def _pure_bot_command(m):
 
 
 def from_telegram(d):
-    """экспорт Telegram -> [(автор_вопроса, вопрос, автор_ответа, ответ), ...]"""
+    """Telegram export -> [(question_author, question, answer_author, answer), ...]"""
     msgs = [m for m in d.get("messages", []) if m.get("type") == "message"]
     msgs.sort(key=lambda m: m.get("id", 0))
     rows = []
@@ -70,7 +70,7 @@ def from_telegram(d):
 
 
 def from_sessions(d):
-    """список сессий -> [(None, вопрос, None, ответ), ...]"""
+    """list of sessions -> [(None, question, None, answer), ...]"""
     pairs = []
     for s in d:
         msgs = s.get("messages", []) if isinstance(s, dict) else []
@@ -119,12 +119,12 @@ def convert_to_lisp(pairs, names=False):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Конвертер логов в датасеты и память Марка")
+    ap = argparse.ArgumentParser(description="Converter of logs into datasets and Mark's memory")
     ap.add_argument("input", nargs="?", default="tg_logs.json",
-                    help="входной JSON: Telegram result.json или список сессий")
-    ap.add_argument("--out", default="dataset", help="префикс выходных файлов")
+                    help="input JSON: Telegram result.json or a list of sessions")
+    ap.add_argument("--out", default="dataset", help="prefix of the output files")
     ap.add_argument("--names", action="store_true",
-                    help="добавлять 'Автор: ' в текст (для групповых чатов)")
+                    help="prepend 'Author: ' to the text (for group chats)")
     args = ap.parse_args()
 
     if not os.path.exists(args.input):
@@ -134,17 +134,17 @@ def main():
         with open(args.input, encoding="utf-8") as f:
             data = json.load(f)
     except json.JSONDecodeError:
-        print("Error: не удалось прочитать JSON.")
+        print("Error: could not read the JSON.")
         return 2
 
     if isinstance(data, dict) and "messages" in data:
         pairs = from_telegram(data)
-        print(f"формат: экспорт Telegram — {len(pairs)} пар")
+        print(f"format: Telegram export — {len(pairs)} pairs")
     elif isinstance(data, list):
         pairs = from_sessions(data)
-        print(f"формат: список сессий — {len(pairs)} пар")
+        print(f"format: session list — {len(pairs)} pairs")
     else:
-        print("Error: не понимаю формат (нужен Telegram result.json или список сессий).")
+        print("Error: unrecognized format (expected a Telegram result.json or a list of sessions).")
         return 2
 
     sg = f"{args.out}_sharegpt.json"

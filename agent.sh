@@ -1,7 +1,7 @@
 #!/bin/bash
-# запуск агента марка с целью: ./agent.sh "покажи отчёт"
+# run the Mark agent with a goal: ./agent.sh "show report"
 cd "$(dirname "$0")"
-GOAL="${1:-покажи отчёт}"
+GOAL="${1:-show report}"
 sbcl --script /dev/stdin <<EOF
 (load "core.lisp")
 (load-memory)
@@ -9,8 +9,8 @@ sbcl --script /dev/stdin <<EOF
 (load-codes)
 (load-personas)
 (load-agent-state)
-(format t "~%=== марк-агент стартует ===~%")
+(format t "~%=== mark-agent starting ===~%")
 (agent-run "$GOAL")
-(format t "~%=== журнал действий: ===~%")
+(format t "~%=== action log: ===~%")
 (agent-log-show)
 EOF

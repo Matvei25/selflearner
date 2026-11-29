@@ -1,53 +1,149 @@
 #!/usr/bin/env python3
-"""МАРК: генератор текста — марковская цепь 2-го порядка (без нейросети)
-Персоны: отдельный корпус на каждую (corpus_<имя>.txt) — генерация "по духу".
-Subcommands:
-  generate [seed [temp]]              -- общий корпус corpus.txt
-  learn текст                          -- дописать в общий корпус
-  learn-file путь                      -- влить файл в общий корпус
-  stats                                -- строк в общем корпусе
-  persona-generate <имя> [seed [temp]] -- генерация в духе персоны
-  persona-learn <имя> текст            -- дописать фразу в корпус персоны
-  persona-stats <имя>                  -- строк в корпусе персоны
+"""MARK: contextual chain (variable order, interpolation, escape)
+No neural network. Context depth up to MAX_ORDER words; when a long context
+is missing from the corpus (or when variety is wanted) — smooth fallback to a shorter one.
+
+Subcommands (compatible with the old markov.py):
+  generate [seed [temp]] [--len N]      -- shared corpus corpus.txt
+  learn text                            -- append to the shared corpus
+  learn-file path                       -- merge a file into the shared corpus
+  stats                                  -- lines in the corpus + index size
+  persona-generate <name> [seed [temp]] [--len N]
+  persona-learn <name> text
+  persona-stats <name>
+New:
+  dump [seed] [--len N] -- phrase + which context fired (debug)
 """
-import json, random, re, sys, os
+import random, re, sys, os, pickle, collections
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORPUS = os.path.join(HERE, "corpus.txt")
-MODEL = os.path.join(HERE, "model.json")
+LANG = os.environ.get("MARKOV_LANG")  # en | ru | zh | ar (empty = no filter)
+
+MAX_ORDER = 5      # maximum context depth (words)
+P_ESCAPE = 0.30    # probability of "escaping" to a shorter level (anti-quote)
+EOL = "<eol>"      # end-of-line marker in the corpus
+P_CONTINUE = 0.55  # probability of continuing with a new phrase after end of line
+MIN_LINE_WORDS = 3  # corpus lines shorter than this are not indexed (noise)
+P_STOP = 0.12  # probability of closing the phrase after reaching minimum length
 
 
 def persona_corpus(name):
-    """файл корпуса персоны — имя очищается от спецсимволов."""
+    """persona corpus file — the name is stripped of special characters."""
     safe = re.sub(r"[^а-яёa-z0-9_-]", "-", name.strip().lower()) or "никто"
     return os.path.join(HERE, f"corpus_{safe}.txt")
 
 
-def tokens(text):
-    return re.findall(r"[а-яёa-z0-9]+", text.lower())
+CJK_RANGES = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0xF900, 0xFAFF))
+
+def is_cjk(ch):
+    k = ord(ch)
+    return any(lo <= k <= hi for lo, hi in CJK_RANGES)
+
+def script_of(w):
+    """which language a word belongs to — by the letters' alphabet"""
+    for ch in w:
+        if is_cjk(ch):
+            return "zh"
+        k = ord(ch)
+        if 0x0400 <= k <= 0x04FF:
+            return "ru"
+        if 0x0600 <= k <= 0x06FF:
+            return "ar"
+        if ch.isalpha():
+            return "en"
+    return "en"
+
+def tokens(text, eol=False):
+    # Chinese has no spaces — split CJK per character, everything else by words
+    t = []
+    for chunk in re.findall(r"[а-яёa-z0-9\u0600-\u06ff]+|[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]", text.lower()):
+        if len(chunk) == 1 and is_cjk(chunk):
+            t.append(chunk)
+        else:
+            t.extend(re.findall(r"[а-яёa-z0-9\u0600-\u06ff]+", chunk))
+    if eol:
+        t.append(EOL)
+    return t
 
 
+# ---------- building the context index ----------
 def build(corpus=CORPUS):
-    chain = {}  # {(w1,w2): {w3: count}}
+    """idx: {'word1 word2 .. wordN': Counter(next)} for N=1..MAX_ORDER.
+    Lines shorter than MIN_LINE_WORDS are dropped: in a dialogue corpus they are noise
+    ("hi", "ok") that makes the chain break on the very first word."""
+    idx = {}
     try:
-        with open(corpus, encoding="utf-8") as f:
-            for line in f:
-                t = tokens(line)
-                for i in range(len(t) - 2):
-                    key = (t[i], t[i + 1])
-                    d = chain.setdefault(key, {})
-                    d[t[i + 2]] = d.get(t[i + 2], 0) + 1
+        f = open(corpus, encoding="utf-8", errors="replace")
     except FileNotFoundError:
+        return idx
+    with f:
+        for line in f:
+            t = tokens(line, eol=True)
+            if len(t) - 1 < MIN_LINE_WORDS:
+                continue
+            for i in range(1, len(t)):
+                upto = min(MAX_ORDER, i)
+                for n in range(1, upto + 1):
+                    ctx = " ".join(t[i - n:i])
+                    d = idx.get(ctx)
+                    if d is None:
+                        d = idx[ctx] = collections.Counter()
+                    d[t[i]] += 1
+    # starting words per language: a random seed of the right alphabet, so the chain
+    # does not start a phrase in Russian while in EN mode
+    seeds = {}
+    for k in idx:
+        if " " in k:
+            continue
+        lang = script_of(k)
+        seeds.setdefault(lang, []).append(k)
+    idx["__seeds__"] = seeds
+    return idx
+
+
+def cache_path(corpus):
+    return corpus + f".ctx{MAX_ORDER}c.pkl"
+
+
+def load_index(corpus=CORPUS):
+    """index with an on-disk cache: rebuild only if the corpus is newer than the cache"""
+    cp = cache_path(corpus)
+    try:
+        if os.path.getmtime(cp) >= os.path.getmtime(corpus):
+            with open(cp, "rb") as f:
+                return pickle.load(f)
+    except (FileNotFoundError, EOFError, pickle.UnpicklingError):
         pass
-    return chain
+    idx = build(corpus)
+    try:
+        with open(cp, "wb") as f:
+            pickle.dump(idx, f, protocol=4)
+    except OSError:
+        pass
+    return idx
 
 
-def pick(counter, temp):
-    """выбор слова с температурой: weight = count^(1/temp)
-    temp=1 — как раньше; temp>1 — разнообразнее; temp<1 — предсказуемее"""
-    items = list(counter.items())
-    ws = [max(c, 1e-9) ** (1.0 / temp) for _, c in items]
+# ---------- word selection ----------
+def weighted_pick(weights, temp, top_p=1.0):
+    """weights: {word: weight}. temp>1 — more variety, <1 — more predictable.
+    top_p — the "nucleus": 0.5 means take only half of the probability mass of the
+    most likely continuations (polite speech), 1.0 — the whole tail, including rare words (rough)."""
+    items = sorted(weights.items(), key=lambda kv: -kv[1])
+    if top_p < 1.0:
+        total_all = sum(w for _, w in items)
+        if total_all > 0:
+            acc0, keep = 0.0, []
+            for w, weight in items:
+                keep.append((w, weight))
+                acc0 += weight
+                if acc0 / total_all >= top_p:
+                    break
+            items = keep
+    ws = [max(w, 1e-9) ** (1.0 / max(temp, 0.05)) for _, w in items]
     total = sum(ws)
+    if total <= 0:
+        return items[-1][0]
     r = random.random() * total
     acc = 0.0
     for (w, _), weight in zip(items, ws):
@@ -57,19 +153,124 @@ def pick(counter, temp):
     return items[-1][0]
 
 
-def generate(seed="ага", limit=15, temp=1.0, corpus=CORPUS):
-    chain = build(corpus)
-    if not chain:
+STYLES = {
+    # polite: only typical, half the mass, frequent continuations, less escape
+    "polite": dict(temp=0.7, top_p=0.5, min_count=3, escape=0.20),
+    # raw: the whole tail, including rare and one-off words, more escape
+    "raw":    dict(temp=1.6, top_p=1.0, min_count=1, escape=0.40),
+    # middle ground
+    "normal": dict(temp=1.05, top_p=0.85, min_count=1, escape=0.30),
+}
+
+
+def next_word(idx, out, temp=1.0, ban=(), top_p=1.0, min_count=1, escape=None, lang=None):
+    """interpolation of levels: long context weighs more, short adds
+    variety. Unreliable levels (depth >=3 with sparse statistics) are
+    skipped — otherwise the chain quotes the corpus verbatim.
+    ban — words that must not be chosen (e.g. EOL in the middle of a phrase).
+    Returns (word, fired_context)."""
+    maxn = min(MAX_ORDER, len(out))
+    levels = []                       # [(n, ctx, total)] from long to short
+    for n in range(maxn, 0, -1):
+        ctx = " ".join(out[-n:])
+        c = idx.get(ctx)
+        if not c:
+            continue
+        total = sum(c.values())
+        # sparse deep context is almost certainly a quote; sometimes drop it
+        if n >= 3 and total <= 2 and random.random() < 0.75:
+            continue
+        levels.append((n, ctx, total))
+    if not levels:
+        return None, None
+
+    start = 0
+    esc = P_ESCAPE if escape is None else escape
+    if len(levels) > 1 and random.random() < esc:
+        start = random.randint(1, len(levels) - 1)
+
+    mix = {}
+    ban = set(ban)
+    for n, ctx, total in levels[start:]:
+        k = (n / MAX_ORDER) ** 1.5    # level contribution: deeper — stronger
+        for w, cnt in idx[ctx].items():
+            if w in ban or cnt < min_count:
+                continue
+            if lang and w != EOL and script_of(w) != lang:
+                continue   # the chain must not drift into another alphabet
+            weight = (cnt / total) * k
+            if w in out[-5:]:          # anti-repeat: the word was just used
+                weight *= 0.15
+            mix[w] = mix.get(w, 0.0) + weight
+    if not mix:
+        return None, None
+    return weighted_pick(mix, temp, top_p), levels[start][1]
+
+
+def generate(seed="ага", limit=15, temp=None, corpus=CORPUS, explain=False,
+             style="normal", lang=None):
+    """Generates text as a sequence of phrases. style: polite | normal | raw.
+    polite — "the average of everything" (typical, frequent continuations, narrow nucleus),
+    raw — "varied options" (the whole tail, including rare and rough words)."""
+    cfg = dict(STYLES.get(style, STYLES["normal"]))
+    t = cfg["temp"] if temp is None else temp
+    idx = load_index(corpus)
+    if not idx:
         return "..."
-    keys = [k for k in chain if k[0] == seed] or list(chain)
-    key = random.choice(keys)
-    out = list(key)
-    for _ in range(limit):
-        nxt = chain.get(tuple(out[-2:]))
-        if not nxt:
+    lang = lang if lang is not None else LANG
+    seeds_by_lang = idx.get("__seeds__", {}) if isinstance(idx, dict) else {}
+
+    def pick_seed():
+        pool = seeds_by_lang.get(lang) if lang else None
+        if not pool:
+            pool = [k for k in seeds_by_lang.values() for k in k] if seeds_by_lang else []
+        return random.choice(pool) if pool else None
+
+    out = tokens(seed)
+    if lang and out and script_of(out[0]) != lang:
+        out = []                     # seed is in the wrong alphabet — take one of our own
+    if not out:
+        s0 = pick_seed()
+        out = [s0] if s0 else list(random.choice([k for k in idx if not k.startswith("__")]).split())
+    phrases_raw = []              # completed phrases
+    seg = list(out)               # current phrase
+    used = None
+    steps = 0
+    MIN_PHRASE = 3                # do not end a phrase shorter than three words
+    while steps < limit:
+        # EOL is always banned: we set the length ourselves, otherwise the phrase breaks on the first word
+        w, ctx = next_word(idx, seg, t, ban=(EOL,), top_p=cfg["top_p"],
+                           min_count=cfg["min_count"], escape=cfg["escape"], lang=lang)
+        if w is None:
             break
-        out.append(pick(nxt, temp))
-    return " ".join(out)
+        used = ctx
+        steps += 1
+        seg.append(w)
+        # we decide ourselves when the phrase is over
+        if len(seg) >= MIN_PHRASE and random.random() < P_STOP:
+            phrases_raw.append(seg)
+            if random.random() < P_CONTINUE and steps < limit:
+                s1 = pick_seed()
+                seg = [s1] if s1 else seg[-1:]
+                steps += len(seg)
+            else:
+                break
+    if seg:
+        phrases_raw.append(seg)
+
+    phrases = []
+    for s in phrases_raw:
+        s = [w for w in s if w != EOL]
+        if not s:
+            continue
+        line = " ".join(s)
+        if line in phrases:          # do not repeat the same segment verbatim
+            break
+        phrases.append(line)
+    text = ". ".join(phrases)
+    if explain and used:
+        return f'{text}\n[context fired: "{used}"]'
+    return text
 
 
 def learn(text, corpus=CORPUS):
@@ -86,28 +287,55 @@ def learn_file(path, corpus=CORPUS):
 
 
 def stats(corpus=CORPUS):
-    print(f"корпус строк: {sum(1 for _ in open(corpus, encoding='utf-8'))}")
+    try:
+        n = sum(1 for _ in open(corpus, encoding="utf-8", errors="replace"))
+    except FileNotFoundError:
+        n = 0
+    idx = load_index(corpus)
+    deep = sum(1 for k in idx if not k.startswith("__") and k.count(" ") + 1 == MAX_ORDER)
+    print(f"corpus lines: {n}; contexts: {len(idx)}; depth {MAX_ORDER}: {deep}")
 
 
 if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "generate"
+    argv = list(sys.argv[1:])
+    limit = 15
+    style = "normal"
+    if "--len" in argv:
+        i = argv.index("--len")
+        limit = int(argv[i + 1])
+        del argv[i:i + 2]
+    if "--style" in argv:
+        i = argv.index("--style")
+        style = argv[i + 1]
+        del argv[i:i + 2]
+    lang = LANG
+    if "--lang" in argv:
+        i = argv.index("--lang")
+        lang = argv[i + 1]
+        del argv[i:i + 2]
+    cmd = argv[0] if argv else "generate"
     if cmd == "generate":
-        seed = sys.argv[2] if len(sys.argv) > 2 else "ага"
-        temp = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
-        print(generate(seed, 15, temp))
+        seed = argv[1] if len(argv) > 1 else "ага"
+        temp = float(argv[2]) if len(argv) > 2 else None
+        print(generate(seed, limit, temp, style=style, lang=lang))
+    elif cmd == "dump":
+        seed = argv[1] if len(argv) > 1 else "ага"
+        print(generate(seed, limit, None, explain=True, style=style, lang=lang))
     elif cmd == "learn":
-        learn(" ".join(sys.argv[2:]))
+        learn(" ".join(argv[1:]))
     elif cmd == "learn-file":
-        learn_file(sys.argv[2])
+        learn_file(argv[1])
     elif cmd == "stats":
         stats()
     elif cmd == "persona-generate":
-        name = sys.argv[2]
-        seed = sys.argv[3] if len(sys.argv) > 3 else "ага"
-        temp = float(sys.argv[4]) if len(sys.argv) > 4 else 1.0
-        print(generate(seed, 15, temp, persona_corpus(name)))
+        name = argv[1]
+        seed = argv[2] if len(argv) > 2 else "ага"
+        temp = float(argv[3]) if len(argv) > 3 else None
+        print(generate(seed, limit, temp, persona_corpus(name), style=style))
     elif cmd == "persona-learn":
-        name = sys.argv[2]
-        learn(" ".join(sys.argv[3:]), persona_corpus(name))
+        name = argv[1]
+        learn(" ".join(argv[2:]), persona_corpus(name))
     elif cmd == "persona-stats":
-        stats(persona_corpus(sys.argv[2]))
+        stats(persona_corpus(argv[2]))
+    else:
+        print(__doc__)

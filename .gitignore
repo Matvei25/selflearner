@@ -7,3 +7,5 @@ rules.lisp
 __pycache__/
 out/
 agent-state.lisp
+archive/
+*.ctx*.pkl

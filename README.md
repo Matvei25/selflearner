@@ -1,68 +1,149 @@
-# МАРК — самообучающийся агент без нейросети 🧠
+# MARK — a self-learning agent without a neural network 🧠
 
-Ядро: Common Lisp (память, правила, диалог)
-Генератор: Python (марковская цепь 2-го порядка)
+> ⚠️ **Warning: this is a vibe-coded / slop project.**
+> It was written in bursts, by feel, with an AI assistant in the loop. There is no
+> formal spec, no test suite guaranteeing correctness, and no promise that the design
+> is sane. It works the way it works. Treat it as an experiment, not as production code.
 
-## Запуск
-```bash
-./run.sh          # диалог в консоли
-```
+**Core:** Common Lisp (memory, rules, dialogue, tools)
+**Generator:** Python (variable-order Markov chain over one shared corpus)
+**Languages:** English, Russian, Chinese, Arabic — UI and rules; one memory, one corpus
 
-## Команды в диалоге
-- `learn: вопрос => ответ` — научить агента паре
-- `teach: текст` — добавить строку в корпус (учится генерить как ты)
-- `markov` — сгенерировать случайную фразу
-- `stats` — сколько знает пар
-- `(персона имя)` — включить персонажа (Марк отвечает в его духе)
-- `(персона)` — показать активную персону, `(персона -)` — снять
-- `(персона-define имя характер...)` — создать/описать персонажа
-- `(персона-учить текст)` — научить активную персону фразе (для генератора "по духу")
-- `(правила)` — кто из правил жив, а кто умер (`☠`), у кого сколько здоровья
-- `(эволюция)` — устроить суд поколения прямо сейчас
-- `(воскресить имя)` — вернуть мёртвое правило к жизни
-- `(креативность вкл/выкл/0.2)` — вспышки креативности: температура иногда подскакивает (v1.0)
-- `(дерево запрос)` — развернуть файловую структуру через mark-fs (мозг лисп + руки python) в `out/`
-- `(цели)` — цели и журнал агента (читаются с диска), `(agent-clear)` — стереть их
-- `exit` — выход
-
-## Как это работает (без нейросети!)
-1. **Память** (`memory.lisp`) — пары «вопрос → ответ». Агент матчит твой вопрос по ключевым словам и отвечает тем, что запомнил.
-2. **Корпус** (`corpus.txt`) — строки текста, на которых учится генератор.
-3. **Марковская цепь** (`markov.py`) — смотрит, какие слова часто идут подряд, и генерирует похожие фразы.
-4. Если агент не знает ответа — честно говорит «не знаю» и генерит фразу. Ты его учишь — он запоминает. Всё.
-
-## convert.py — конвертер логов в датасеты и память Марка
-
-Превращает логи диалогов в три формата: ShareGPT, LLaMA-ChatML и **память Марка**.
+## Run
 
 ```bash
-python3 convert.py                          # читает tg_logs.json рядом
-python3 convert.py result.json              # любой вход
-python3 convert.py result.json --out dump   # префикс выходных файлов
-python3 convert.py result.json --names      # "Автор: текст" (для групп)
+./run.sh          # chat in the console
 ```
 
-Понимает два формата на входе:
-- **сырой экспорт Telegram** (`result.json`) — `{"messages":[{"type","from","text"}, ...]}`
-- **список сессий** — `[{"messages":[{"role","content"}, ...]}]`
+## Chat commands
 
-Пары «вопрос → ответ» строятся **по смене автора** (неперекрывающиеся); для одиночных
-диалогов — `user → assistant`. Служебные сообщения и `/команды` пропускаются.
+Everything is a Lisp-style form: `(name args...)`. Plain text is just talk — Mark
+learns from it on his own.
 
-Пишет три файла (с префиксом `--out`, по умолчанию `dataset`):
-- `<out>_sharegpt.json` — ShareGPT
-- `<out>_llama.txt` — ChatML (LLaMA)
-- `<out>_lisp.lisp` — память Марка: `(("вопрос" "ответ" nil 1.0) ...)` — готово к загрузке
+| Command | Meaning |
+|---|---|
+| `help` | list every tool |
+| `(remember question => answer)` | teach a pair |
+| `(recall question)` | look a pair up |
+| `(absorb text)` | append a line to the shared corpus |
+| `(improvise [word])` | generate a phrase with the Markov chain |
+| `(forget question)` | drop a pair |
+| `(dream)` | rebuild memory now (drop junk, merge similar) |
+| `(stats)` | how many pairs are known |
+| `(memory)` | dump the memory |
+| `(temp 0.9)` | Markov temperature |
+| `(creativity on\|off\|0.2)` | random creativity spikes |
+| `(language en\|ru\|zh\|ar)` | switch the UI language |
+| `(rules)` | rule registry: alive, weak, dead (`☠`) |
+| `(evolve)` | hold the generation trial now |
+| `(revive name)` | revive a dead rule |
+| `(persona name)` / `(persona)` / `(persona -)` | enable / show / drop a persona |
+| `(persona-define name traits...)` | create a persona |
+| `(personas)` | list personas |
+| `(persona-teach text)` | feed a phrase into the active persona |
+| `(persona-speak [word])` | generate in the persona's style |
+| `(goal "text")`, `(status)`, `(log)`, `(stop)` | agent goals and journal |
+| `(goals)`, `(agent-clear)` | agent goals from disk / erase them |
+| `(tree query)` | build a file tree through mark-fs |
+| `(macro name (x) => text {x})`, `(macros)`, `(run name arg)`, `(macro-forget name)` | text macros |
+| `(code name (x) "(format nil ... x)")`, `(codes)`, `(code-forget name)`, then `(name arg)` | Lisp functions Mark can run |
+| `(exam-add q => a)`, `(exam)`, `(exam-from-memory)` | the exam over memory |
+| `(fitness)`, `(generation N)`, `(layers)` | beam search over states |
+| `(journal)`, `(state-tree)`, `(rollback N)`, `(save-state)` | the state journal |
+| `exit` | quit |
 
-## Роадмап
-- [x] v0.1: память + правила + марков
-- [x] v0.4: настоящий агент — цели, планировщик, журнал (`goal`/`status`/`log`/`stop`), функции на лету (`code`), лисп-синтаксис
-- [x] v0.5: обратная связь `+`/`-` (в диалоге: `+` — закрепить ответ как точный, `-` — понизить/выбросить догадку; при равном совпадении recall предпочитает уверенную запись)
-- [x] v0.6: веб-панель — браузерный интерфейс для чата с Марком (вместо телеграма): `web/server.py` + `api-brain.lisp`, запуск `cd web && python3 server.py` → http://localhost:8000
-- [x] v0.7: эволюция правил — у каждого правила (элизы и детекта инструментов) есть здоровье. Каждая услышанная реплика — тик; раз в 20 реплик суд поколения: чем никто не пользовался — теряет здоровье, на нуле умирает (перестаёт применяться), а сработавшие — жиреют. Мёртвое можно вернуть: `(воскресить имя)`. Состояние живёт в `rules.lisp`, поколение — в памяти.
-- [x] v0.8: сны — ночная пересборка памяти. Раз в 25 реплик (или вручную `(dream)`) Марк «засыпает»: выбрасывает мусор (пустые ответы, `...`, вопрос-эхо), сливает похожие вопросы (схожесть по общим словам ≥ 0.75), схлопывает точные дубли — оставляя более уверенную запись. Чистит и память активной персоны.
-- [x] v0.9: персонажи — `(персона имя)` (Марк становится персонажем, своя память на персону `memory_<имя>.lisp`) + генератор "по духу" (марков на корпус персоны `corpus_<имя>.txt`)
-- [~] v1.0 (в работе): автономный, самоулучшающийся Марк
-  - [x] автономность — цели и журнал (`*agent-goals*` / `*agent-log*`) живут на диске (`agent-state.lisp`), Марк помнит их между запусками (`brain.lisp` / `agent.sh` грузят при старте)
-  - [x] вспышки креативности — температура иногда подскакивает на `*temp-spike*` с вероятностью `*temp-spike-chance*`; управление `(креативность вкл/выкл/0.2)`
-  - [x] интеграция mark-fs — `(дерево запрос)` разворачивает файловую структуру (лисп-мозг + python-руки) в `out/`
+Correcting a guess: `correct: answer` (or `правильно: answer`); rating: `+` / `-`.
+
+## Languages (v1.1)
+
+The language is **data**, not code: `lang.lisp` holds one table per language
+(`:en`, `:ru`, `:zh`, `:ar`) with `:stop-words`, `:eliza-rules`, `:mirror-pairs`,
+`:tool-rules` and `:msgs`. `core.lisp` only calls `(say :key ...)`.
+
+- default is **EN**; `(language ru|zh|ar)` switches, `(language)` shows the current one;
+- **one memory** (`memory.lisp`) and **one corpus** (`corpus.txt`) are shared by all
+  four languages — a Russian question can be answered from an English pair;
+- Mark prefers the alphabet of the active language: `markov.py --lang xx` keeps the
+  chain inside that script and picks a matching seed;
+- rules of every language are seeded into the health registry at start, so switching
+  does not kill the statistics.
+
+CJK note: Chinese has no spaces, so `normalize` splits it per character
+(`我 想 学 习`) and ZH rule keys are space-padded at load time.
+
+## How it works (no neural net)
+
+1. **Memory** (`memory.lisp`) — `(question answer call confidence)` quadruples.
+   `recall` matches by word intersection; guesses are stored with confidence 0.4.
+2. **Corpus** (`corpus.txt`) — one shared file for all four languages: every line Mark
+   hears, plus whatever you feed him.
+3. **Markov chain** (`markov.py`) — variable order (up to 5) with interpolation between
+   context lengths, temperature and creativity spikes.
+4. If Mark does not know an answer he says so and improvises a phrase. You teach him,
+   he remembers. That is the whole idea.
+
+## Rules live and die (v0.7), dreams (v0.8)
+
+- every ELIZA rule and tool rule has health: fired this generation — grows; never
+  fired — decays and dies (stops applying), but can be revived;
+- every 25 messages Mark "sleeps" and rebuilds memory: drops junk, merges similar
+  questions (word Jaccard ≥ 0.75), collapses exact duplicates.
+
+## Personas (v0.9)
+
+`(persona name)` makes Mark speak in a character's voice, with a separate memory file
+(`memory_<name>.lisp`) and corpus (`corpus_<name>.txt`).
+
+## Agent mode (v1.0)
+
+Goals and the journal live on disk (`agent-state.lisp`): `(goal "...")`, `(status)`,
+`(log)`, `(stop)`. `(tree query)` calls mark-fs (Lisp brain → Python hands) and
+materializes a file structure in `out/`.
+
+## convert.py — dialogue logs into datasets and memory
+
+Turns logs into three formats: ShareGPT, LLaMA-ChatML and **Mark's memory**.
+
+```bash
+python3 convert.py                          # reads tg_logs.json
+python3 convert.py result.json              # any input
+python3 convert.py result.json --out dump   # output prefix
+python3 convert.py result.json --names      # "Author: text" (group chats)
+```
+
+Input formats: a raw Telegram export (`result.json`; `text` may be a string or a list
+of entities) or a list of sessions (`[{"messages": [{"role", "content"}]}]`). Pairs are
+built on author change (non-overlapping); service messages and `/commands` are skipped.
+
+Output: `<out>_sharegpt.json`, `<out>_llama.txt`, `<out>_lisp.lisp` — the last one is
+`(("question" "answer" nil 1.0) ...)`, ready to be loaded as `memory.lisp` (this
+OVERWRITES the current memory, so back it up first).
+
+## Files
+
+```
+core.lisp      brain: memory, recall, ELIZA, rules, macros, agent, process-message
+lang.lisp      language tables: EN / RU / ZH / AR (data only)
+memory.lisp    persisted question → answer pairs
+corpus.txt     one shared corpus for all four languages
+markov.py      phrase generator (variable order, --lang filter)
+brain.lisp     console chat loop
+agent.sh       agent mode with planner/journal
+explore.lisp   beam search over agent states (ISLM idea)
+web/           browser panel (python stdlib + api-brain.lisp)
+archive/       the old 4 MB Russian corpus, kept aside
+```
+
+## Roadmap
+
+- [x] v0.1 memory + rules + Markov
+- [x] v0.4 real agent: goals, planner, journal, functions on the fly, Lisp syntax
+- [x] v0.5 feedback `+` / `-` (pin or demote the last answer)
+- [x] v0.6 web panel instead of Telegram
+- [x] v0.7 rule evolution: health, death, revival
+- [x] v0.8 dreams: overnight memory consolidation
+- [x] v0.9 personas: per-persona memory and generator
+- [x] v1.0 autonomy (on-disk goals/journal), creativity spikes, mark-fs integration
+- [x] v1.1 language layer: EN / RU / ZH / AR, one memory, one corpus, base corpus only
+- [ ] v1.2 ELIZA 2.0: ranked rules, wildcard captures, topic stack
+- [ ] v1.3 hybrid: ELIZA skeleton + Markov filler, winner logged for rule evolution

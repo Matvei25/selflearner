@@ -1,61 +1,58 @@
-;;; МАРК core.lisp — мозг (память + инструменты + process-message)
-;;; Загружается из brain.lisp (чат) и selfchat.lisp (само-диалог)
+;;; MARK core.lisp — the brain (memory + tools + process-message)
+;;; Loaded from brain.lisp (chat) and selfchat.lisp (self-dialogue)
 
 (require :asdf)
 
 (defvar *memory-file* (merge-pathnames "memory.lisp" *load-pathname*))
 (defvar *self-dir* (uiop:pathname-directory-pathname *load-pathname*))
 (defvar *markov-script* (merge-pathnames "markov.py" *load-pathname*))
-(defvar *memory* '())        ; ((вопрос ответ уверенность) ...)
+
+;; ---------- LANGUAGE (RU/EN as data; see lang.lisp) ----------
+(load (merge-pathnames "lang.lisp" *self-dir*))
+(defvar *memory* '())        ; ((question answer confidence) ...)
 (defvar *guess-count* 0)
-(defvar *last-q* nil)        ; последний вопрос, чтобы поправка знала куда писать
-(defvar *temperature* 1.2)   ; базовая температура генерации (>1 — разнообразнее)
-(defvar *creativity* t)                ; v1.0: вспышки креативности включены?
-(defparameter *temp-spike* 0.6)        ; насколько подскакивает температура во «вспышке»
-(defparameter *temp-spike-chance* 0.18) ; вероятность вспышки на одну генерацию
+(defvar *last-q* nil)        ; last question, so a correction knows where to write
+(defvar *temperature* 1.2)   ; base generation temperature (>1 — more diverse)
+(defvar *creativity* t)                ; v1.0: creativity bursts enabled?
+(defparameter *temp-spike* 0.6)        ; how much the temperature jumps in a burst
+(defparameter *temp-spike-chance* 0.18) ; burst probability per generation
 
 (defun effective-temperature ()
-  "температура на этот вызов: иногда подскакивает — «вспышка креативности» (v1.0)"
+  "temperature for this call: sometimes it jumps — a \"creativity burst\" (v1.0)"
   (if (and *creativity* (< (random 1.0) *temp-spike-chance*))
       (+ *temperature* *temp-spike*)
       *temperature*))
-(defvar *macros* '())        ; ((имя (параметры...) шаблон [auto]) ...) — объявлено заранее
-(defvar *codes* '())         ; ((имя (аргументы...) "тело") ...) — объявлено заранее
+(defvar *macros* '())        ; ((name (params...) template [auto]) ...) — declared up front
+(defvar *codes* '())         ; ((name (args...) "body") ...) — declared up front
 
-;; ---------- персона (v0.9: марк становится персонажем) ----------
-(defvar *personas* '())          ; реестр: ((имя (характер...)) ...)
-(defvar *persona* nil)           ; имя активной персоны или nil
-(defvar *persona-memory* '())    ; память активной персоны (вопрос ответ вызов уверенность)
+;; ---------- persona (v0.9: mark becomes a character) ----------
+(defvar *personas* '())          ; registry: ((name (trait...)) ...)
+(defvar *persona* nil)           ; name of the active persona or nil
+(defvar *persona-memory* '())    ; active persona memory (question answer call confidence)
 (defvar *personas-file* (merge-pathnames "persons.lisp" *load-pathname*))
 
-(defparameter *stop-words*
-  '("что" "как" "это" "а" "ну" "и" "в" "на" "по" "не" "я" "ты" "он" "она" "они" "мы" "вы" "то" "да" "нет" "у" "о" "же"
-    "такой" "такая" "такое" "такие" "сам" "сама" "само" "этот" "эта" "эти" "просто" "вообще" "только" "ещё"
-    "если" "бы" "ли" "или" "но" "за" "из" "от" "до" "под" "над" "при" "с" "со" "к" "ко" "об" "про" "без" "для"
-    "уже" "вот" "раз" "где" "когда" "почему" "зачем" "какой" "какая" "какие" "чем" "чём" "типа" "короче"))
-
-;; ---------- память ----------
+;; ---------- memory ----------
 
 (defun load-memory ()
   (setf *memory* '())
   (when (probe-file *memory-file*)
     (handler-case
         (with-open-file (in *memory-file* :direction :input)
-          ;; читаем ВСЕ формы (не только первую) и сливаем
+          ;; read ALL forms (not just the first) and merge them
           (loop for form = (read in nil :eof)
                 until (eq form :eof)
                 do (when (listp form)
                      (setf *memory* (append *memory* form)))))
       (error (e)
-        ;; битый файл — не молчим: бэкап + предупреждение
-        (format t "~&⚠ память не читается (~a)~%  делаю бэкап в memory.lisp.broken~%" e)
+        ;; broken file — don't stay silent: backup + warning
+        (format t "~&⚠ memory cannot be read (~a)~%  backing up to memory.lisp.broken~%" e)
         (handler-case
             (uiop:run-program (list "cp" (namestring *memory-file*)
                                     (namestring (merge-pathnames "memory.lisp.broken" *load-pathname*)))
                               :output :string :ignore-error-status t)
           (error () nil))
         (setf *memory* '()))))
-  ;; миграция: пары -> (вопрос ответ вызов уверенность), тройки -> 4-ки
+  ;; migration: pairs -> (question answer call confidence), triples -> quads
   (setf *memory*
         (mapcar (lambda (e)
                   (cond
@@ -65,7 +62,7 @@
                 *memory*)))
 
 (defun save-memory ()
-  "сохранить память. защита: не затираем непустой файл пустой памятью"
+  "save memory. guard: never overwrite a non-empty file with empty memory"
   (let ((has-data (and (probe-file *memory-file*)
                        (handler-case
                            (with-open-file (in *memory-file*)
@@ -78,36 +75,61 @@
             (prin1 *memory* out)))))))
 
 (defun persist-memory ()
-  "сохранить память туда, где она сейчас живёт (персона или общая)"
+  "save memory where it currently lives (persona or shared)"
   (if *persona*
       (persona-save-memory *persona*)
       (save-memory)))
 
-;; ---------- утилиты ----------
+;; ---------- utilities ----------
+
+(defun cjk-char-p (c)
+  "CJK ideograph — written without spaces, so normalize splits it per character"
+  (let ((k (char-code c)))
+    (or (<= #x3400 k #x4DBF) (<= #x4E00 k #x9FFF) (<= #xF900 k #xFAFF))))
+
+(defun squeeze-spaces (s)
+  "collapse runs of spaces to one (CJK padding + typed double spaces)"
+  (with-output-to-string (o)
+    (let ((prev nil))
+      (loop for c across s do
+        (unless (and (char= c #\Space) prev (char= prev #\Space))
+          (write-char c o))
+        (setf prev c)))))
 
 (defun normalize (text)
-  (remove-if-not (lambda (c) (or (alphanumericp c) (char= c #\Space)))
-                 (string-downcase text)))
+  "lowercase, keep letters/digits/spaces, and put spaces around every CJK character"
+  (let ((clean (remove-if-not (lambda (c)
+                                (or (alphanumericp c) (alpha-char-p c) (char= c #\Space)))
+                              (string-downcase text))))
+    ;; squeeze runs of spaces: CJK padding produces " 我  想 ", and rule patterns
+    ;; like "我 想" must match with a single space
+    (squeeze-spaces
+     (with-output-to-string (o)
+       (loop for c across clean do
+         (progn
+           (when (cjk-char-p c) (write-char #\Space o))
+           (write-char c o)
+           (when (cjk-char-p c) (write-char #\Space o))))))))
 
 (defun words (text)
-  (remove-if (lambda (w) (member w *stop-words* :test #'string=))
+  (remove-if (lambda (w) (member w (lang-stop-all) :test #'string=))
              (remove "" (uiop:split-string (normalize text) :separator '(#\Space)) :test #'string=)))
 
 (defun words-all (text)
-  "все слова без фильтра стоп-слов"
+  "all words without stop-word filtering"
   (remove "" (uiop:split-string (normalize text) :separator '(#\Space)) :test #'string=))
 
-;; ---------- ИНСТРУМЕНТЫ ----------
+;; ---------- TOOLS ----------
 
 (defun recall-in (q mem)
-  "найти лучший ответ по пересечению слов в конкретном списке (запись или nil)"
+  "find the best answer by word overlap in a given list (an entry or nil)"
   (let ((qw (or (words q) (words-all q))) (best nil) (best-score 0))
     (dolist (entry mem)
-      ;; пропускаем самоповторы (вопрос => тот же вопрос) — мусор от догадок
+      ;; skip self-repeats (question => same question) — garbage from guesses
       (unless (string-equal (first entry) (second entry))
         (let* ((mw (words (first entry)))
                (score (length (intersection qw (or mw (words-all (first entry))) :test #'string=))))
-          ;; v0.5: при равном совпадении побеждает БОЛЕЕ уверенная запись
+          ;; v0.5: on an equal match the MORE confident entry wins
           (when (or (> score best-score)
                     (and (= score best-score) (>= best-score 1)
                          (> (fourth entry) (fourth best))))
@@ -115,12 +137,12 @@
     (when (and best (>= best-score 1)) best)))
 
 (defun recall (q)
-  "найти лучший ответ: сначала в памяти персоны (если есть), потом в общей"
+  "find the best answer: first in persona memory (if any), then in the shared one"
   (or (recall-in q *persona-memory*)
       (recall-in q *memory*)))
 
 (defun remember (q a &optional (conf 1.0) (verbose t))
-  "запомнить пару (перезаписывает тот же вопрос). если активна персона — в её память"
+  "remember a pair (overwrites the same question). if a persona is active — into its memory"
   (let ((norm (normalize q)))
     (if *persona*
         (progn
@@ -134,7 +156,7 @@
                       (remove-if (lambda (e) (string= (normalize (first e)) norm)) *memory*)))
           (save-memory))))
   (when verbose
-    (format t "запомнил: ~a => ~a~%" q a)))
+    (format t "remembered: ~a => ~a~%" q a)))
 
 (defun forget (q)
   (let ((norm (normalize q)))
@@ -143,82 +165,88 @@
           (setf *persona-memory*
                 (remove-if (lambda (e) (string= (normalize (first e)) norm)) *persona-memory*))
           (persona-save-memory *persona*)
-          (format t "забыл ~a записей~%" (- before (length *persona-memory*))))
+          (format t "forgot ~a entries~%" (- before (length *persona-memory*))))
         (let ((before (length *memory*)))
           (setf *memory*
                 (remove-if (lambda (e) (string= (normalize (first e)) norm)) *memory*))
           (save-memory)
-          (format t "забыл ~a записей~%" (- before (length *memory*)))))))
+          (format t "forgot ~a entries~%" (- before (length *memory*)))))))
 
-;; ---------- v0.5: обратная связь + / - ----------
+;; ---------- v0.5: feedback + / - ----------
 
 (defvar *praise-count* 0)
 (defvar *critic-count* 0)
 
 (defun current-entry ()
-  "найти запись, которую марк использовал последней (по *last-q*) — в персоне и в общей"
+  "find the entry mark used last (by *last-q*) — in the persona and in the shared memory"
   (when *last-q*
     (let ((norm (normalize *last-q*)))
       (or (find-if (lambda (e) (string= (normalize (first e)) norm)) *persona-memory*)
           (find-if (lambda (e) (string= (normalize (first e)) norm)) *memory*)))))
 
 (defun praise ()
-  "плюс: ответ сработал — закрепить запись (уверенность -> 1.0)"
+  "plus: the answer worked — reinforce the entry (confidence -> 1.0)"
   (let ((entry (current-entry)))
     (cond
       ((null entry)
-       (format t "нечего хвалить — сначала дождись ответа~%"))
+       (format t "nothing to praise — wait for an answer first~%"))
       (t
        (setf (fourth entry) 1.0)
        (incf *praise-count*)
        (persist-memory)
-       (format t "👍 запомнил, что сработало: ~a => ~a [точно]~%"
+       (format t "👍 remembered what worked: ~a => ~a [exact]~%"
                (first entry) (second entry))))))
 
 (defun criticize ()
-  "минус: ответ не сработал — понизить уверенность; слабые записи удаляются"
+  "minus: the answer failed — lower the confidence; weak entries are dropped"
   (let ((entry (current-entry)))
     (cond
       ((null entry)
-       (format t "нечего ругать — сначала дождись ответа~%"))
+       (format t "nothing to criticize — wait for an answer first~%"))
       ((<= (or (fourth entry) 0.0) 0.4)
-       ;; догадка не сработала — выбрасываем совсем
+       ;; the guess didn't work — discard it entirely
        (let ((q (first entry)))
          (forget q)
          (incf *critic-count*)
-         (format t "👎 выбросил догадку: ~a~%" q)))
+         (format t "👎 discarded the guess: ~a~%" q)))
       (t
        (setf (fourth entry) 0.2)
        (incf *critic-count*)
        (persist-memory)
-       (format t "👎 понизил уверенность: ~a => ~a [догадка]~%"
+       (format t "👎 lowered confidence: ~a => ~a [guess]~%"
                (first entry) (second entry))))))
 
+(defun markov-env ()
+  "one shared corpus for all languages; MARKOV_LANG makes the chain stay inside the
+active alphabet"
+  (list (format nil "MARKOV_LANG=~a" (string-downcase (symbol-name *lang*)))))
+
 (defun improvise (&optional (seed "ага"))
-  "сгенерировать текст марковской цепью (с температурой).
-если активна персона — генерирует в её духе из её корпуса"
+  "generate text with a markov chain (with temperature).
+if a persona is active — generate in its style from its corpus"
   (let ((args (if *persona*
                   (list "python3" (namestring *markov-script*) "persona-generate"
                         *persona* (or seed "ага") (format nil "~a" (effective-temperature)))
                   (list "python3" (namestring *markov-script*) "generate"
                         (or seed "ага") (format nil "~a" (effective-temperature))))))
-    (let ((out (uiop:run-program args :output :string :ignore-error-status t)))
+    (let ((out (uiop:run-program args :output :string :ignore-error-status t
+                                 :environment (markov-env))))
       (if (uiop:emptyp out) "..." (string-trim '(#\Newline #\Space) out)))))
 
 (defun absorb (text)
-  "впитать текст в корпус — учится на всём, что слышит"
+  "absorb text into the corpus — learns from everything it hears"
   (uiop:run-program (list "python3" (namestring *markov-script*) "learn" text)
                     :output :string :ignore-error-status t))
 
-;; ---------- v0.8: сны — ночная консолидация памяти ----------
+;; ---------- v0.8: dreams — nightly memory consolidation ----------
 
-(defvar *since-dream* 0)              ; реплик с прошлого сна
-(defparameter *dream-every* 25)       ; раз в столько реплик Марк засыпает
-(defparameter *dream-junk-conf* 0.5)  ; догадки-пустышки ниже этой уверенности — в мусор
-(defparameter *dream-sim* 0.75)       ; схожесть вопросов для слияния (доля общих слов)
+(defvar *since-dream* 0)              ; utterances since the last dream
+(defparameter *dream-every* 25)       ; mark falls asleep every this many utterances
+(defparameter *dream-junk-conf* 0.5)  ; empty guesses below this confidence go to the trash
+(defparameter *dream-sim* 0.75)       ; question similarity for merging (share of common words)
 
 (defun dream-junk-p (e)
-  "мусор: пустой/бессмысленный ответ, вопрос-эхо, или пустой вопрос"
+  "junk: empty/meaningless answer, echo question, or empty question"
   (let ((q (first e)) (a (second e)) (c (or (fourth e) 0.0)))
     (or (null a)
         (string= a "")
@@ -230,13 +258,13 @@
   (remove-duplicates (words s) :test #'string=))
 
 (defun word-jaccard (a b)
-  "доля общих слов из объединения (0..1)"
+  "share of common words out of the union (0..1)"
   (let ((inter (intersection a b :test #'string=))
         (un (union a b :test #'string=)))
     (if (null un) 0.0 (/ (float (length inter)) (length un)))))
 
 (defun dream-merge-similar (mem)
-  "слить почти-дубли (схожесть >= *dream-sim*), оставив более уверенную запись"
+  "merge near-duplicates (similarity >= *dream-sim*), keeping the more confident entry"
   (let ((out '()) (merged 0))
     (dolist (e mem)
       (let ((twin (find-if (lambda (o)
@@ -246,13 +274,13 @@
         (cond
           ((null twin) (push e out))
           ((> (or (fourth e) 0.0) (or (fourth twin) 0.0))
-           (setf out (cons e (remove twin out)))   ; более уверенная вытесняет
+           (setf out (cons e (remove twin out)))   ; the more confident one displaces
            (incf merged))
-          (t (incf merged)))))                      ; уже принятый twin сильнее — оставляем его
+          (t (incf merged)))))                      ; the already accepted twin is stronger — keep it
     (values (nreverse out) merged)))
 
 (defun dream-dedup (mem)
-  "убрать точные дубли по нормализованному вопросу, оставив самый уверенный"
+  "drop exact duplicates by normalized question, keeping the most confident"
   (let ((seen '()) (out '()))
     (dolist (e mem)
       (let* ((k (normalize (first e)))
@@ -260,13 +288,13 @@
         (cond
           ((null prev) (push (cons k e) seen) (push e out))
           ((> (or (fourth e) 0.0) (or (fourth (cdr prev)) 0.0))
-           (setf out (cons e (remove (cdr prev) out)))   ; вытесняем слабый дубль
+           (setf out (cons e (remove (cdr prev) out)))   ; displace the weak duplicate
            (setf (cdr prev) e)))))
     out))
 
 (defun dream (&optional (verbose t))
-  "v0.8 — ночная пересборка памяти: мусор вон, похожие вопросы сливаются,
-дубли схлопываются. чистит память активной персоны, если она есть, иначе общую"
+  "v0.8 — nightly memory rebuild: junk out, similar questions merged,
+duplicates collapsed. cleans the active persona's memory if any, otherwise the shared one"
   (let* ((before (length (if *persona* *persona-memory* *memory*)))
          (mem (remove-if #'dream-junk-p (if *persona* *persona-memory* *memory*)))
          (junk (- before (length mem))))
@@ -277,22 +305,21 @@
             (progn (setf *memory* clean) (save-memory)))
         (setf *since-dream* 0)
         (when verbose
-          (format t "🌙 снилось: мусора ~a · слито ~a · было ~a, стало ~a~%"
-                  junk merged before (length clean)))
+          (say :dream junk merged before (length clean)))
         (length clean)))))
 
 (defun stats ()
   (let ((guesses (count-if (lambda (e) (< (or (fourth e) 0.0) 0.9)) *memory*)))
-    (format t "знаю пар: ~a (из них слабых: ~a)~%" (length *memory*) guesses)
-    (format t "догадок за сессию: ~a · оценок: ~a 👍 / ~a 👎~%"
-            *guess-count* *praise-count* *critic-count*)))
+    (say :stats (length *memory*) guesses *guess-count* *praise-count* *critic-count*)))
 
 (defun show-memory ()
   (if (null *memory*)
-      (format t "память пуста~%")
+      (say :memory-empty)
       (dolist (e *memory*)
-        (format t "~a => ~a~@[ (вызов ~a)~] [~a]~%" (first e) (second e) (third e)
-                (if (>= (fourth e) 0.9) "точно" (if (>= (fourth e) 0.5) "почти" "догадка"))))))
+        (say :memory-line (first e) (second e) (third e)
+             (if (>= (fourth e) 0.9) (getf (lang-get :msgs) :conf-exact)
+                 (if (>= (fourth e) 0.5) (getf (lang-get :msgs) :conf-near)
+                     (getf (lang-get :msgs) :conf-guess)))))))
 
 (defun parse-number (s)
   (handler-case (let ((v (read-from-string s))) (when (numberp v) v))
@@ -301,85 +328,86 @@
 (defun set-temp (x)
   (let ((v (parse-number x)))
     (if v
-        (progn (setf *temperature* v) (format t "температура: ~a~%" v))
-        (format t "формат: !temp 1.5~%"))))
+        (progn (setf *temperature* v) (format t "temperature: ~a~%" v))
+        (format t "format: !temp 1.5~%"))))
 
 (defun set-creativity (x)
-  "управление вспышками креативности: пусто — показать; вкл/on, выкл/off; число 0..1 — вероятность"
+  "control creativity bursts: empty — show; on/off; a number 0..1 — probability"
   (let ((a (string-trim " " (or x ""))))
     (cond
       ((string= a "")
-       (format t "креативность: ~a (вероятность вспышки ~a, +~a к температуре)~%"
-               (if *creativity* "вкл" "выкл") *temp-spike-chance* *temp-spike*))
+       (format t "creativity: ~a (burst probability ~a, +~a to temperature)~%"
+               (if *creativity* "on" "off") *temp-spike-chance* *temp-spike*))
       ((member a '("вкл" "on" "да") :test #'string-equal) (setf *creativity* t)
-       (format t "креативность: вкл~%"))
+       (format t "creativity: on~%"))
       ((member a '("выкл" "off" "нет") :test #'string-equal) (setf *creativity* nil)
-       (format t "креативность: выкл~%"))
+       (format t "creativity: off~%"))
       ((parse-number a) (setf *temp-spike-chance* (parse-number a))
-       (format t "вероятность вспышки: ~a~%" (parse-number a)))
-      (t (format t "формат: (креативность вкл/выкл/0.2)~%")))))
+       (format t "burst probability: ~a~%" (parse-number a)))
+      (t (format t "format: (creativity on/off/0.2)~%")))))
 
 (defvar *mark-fs-dir* (merge-pathnames "../mark-fs/" *self-dir*))
 (defvar *make-tree-dir* (namestring (merge-pathnames "out/" *self-dir*)))
 
 (defun make-tree (args)
-  "развернуть файловую структуру через mark-fs: (дерево запрос).
-мозг — лисп (mark-fs/core.lisp) выдаёт JSON, руки — python (fs_builder.py) создают файлы."
+  "scaffold a file tree via mark-fs: (tree query).
+brain — lisp (mark-fs/core.lisp) emits JSON, hands — python (fs_builder.py) create the files."
   (let ((query (string-trim " " (or args ""))))
     (if (uiop:emptyp query)
-        (format t "формат: (дерево что-сделать), напр. (дерево телеграм бот)~%")
+        (format t "format: (tree what-to-build), e.g. (tree telegram bot)~%")
         (handler-case
             (let ((out (uiop:run-program
                         (list "bash" (namestring (merge-pathnames "fs_agent.sh" *mark-fs-dir*))
                               query (namestring (merge-pathnames "out/" *self-dir*)))
                         :output :string :ignore-error-status t)))
               (format t "~a~%" (string-trim '(#\Newline #\Space) out)))
-          (error (e) (format t "mark-fs не отработал: ~a~%" e))))))
+          (error (e) (format t "mark-fs failed: ~a~%" e))))))
 
 (defparameter *tools*
-  '(("remember"  "запомнить: (remember вопрос => ответ)"     remember)
-    ("recall"    "поиск: (recall вопрос)"                    recall)
-    ("improvise" "сгенерить: (improvise [слово])"            improvise)
-    ("absorb"    "впитать текст: (absorb текст)"             absorb)
-    ("dream"     "ночная пересборка памяти (мусор вон, дубли вместе)"  dream)
-    ("forget"    "забыть: (forget вопрос)"                   forget)
-    ("stats"     "статистика"                                stats)
-    ("memory"    "показать всю память"                       show-memory)
-    ("temp"      "температура генерации: (temp 1.5)"         set-temp)
-    ("креативность" "вспышки креативности: (креативность вкл/выкл/0.2)" set-creativity)
-    ("дерево" "развернуть файловую структуру (mark-fs): (дерево запрос)" make-tree)
-    ("цели" "цели и журнал агента (с диска): (цели)" agent-log-show)
-    ("agent-clear" "стереть цели и журнал агента" agent-forget-state)
-    ("macro"     "создать макрос: (macro имя (x) \"текст {x}\")" add-macro)
-    ("macros"    "показать макросы"                           show-macros)
-    ("run"       "выполнить макрос: (run имя аргументы)"     run-macro)
-    ("macro-forget" "удалить макрос: (macro-forget имя)"     macro-forget)
-    ("macro-learn"  "обучиться макросам из памяти"            macro-learn)
-    ("code"      "определить функцию: (code имя (x) \"(format nil ... x)\")" handle-code-form)
-    ("codes"     "показать функции"                           show-codes)
-    ("code-forget" "удалить функцию: (code-forget имя)"      code-forget)
-    ("goal"      "поставить цель агенту: (goal \"покажи отчёт\")" agent-run)
-    ("status"    "состояние агента"                           agent-status)
-    ("log"       "журнал действий агента"                    agent-log-show)
-    ("stop"      "остановить агента"                          agent-stop)
-    ("персона"         "включить/показать/снять персону: (персона имя|[ничего]|-)" persona-cmd)
-    ("персона-define"  "определить персону: (персона-define имя характер...)" persona-define)
-    ("персоны"         "список персон"                         persona-list)
-    ("персона-учить"   "впитать фразу в персону: (персона-учить текст)" persona-teach)
-    ("персона-реплика" "сгенерить в духе персоны: (персона-реплика [слово])" persona-speak)
-    ("правила"   "кто жив, кто умер: (правила)"               rules-show)
-    ("эволюция"  "суд поколения прямо сейчас: (эволюция)"      evolve-rules)
-    ("воскресить" "вернуть мёртвое правило: (воскресить имя)"  rule-revive)
-    ("help"      "справка по инструментам"                   help)))
+  '(("remember"  "remember: (remember question => answer)"     remember)
+    ("recall"    "search: (recall question)"                    recall)
+    ("improvise" "generate: (improvise [word])"            improvise)
+    ("absorb"    "absorb text: (absorb text)"             absorb)
+    ("dream"     "nightly memory rebuild (junk out, duplicates merged)"  dream)
+    ("forget"    "forget: (forget question)"                   forget)
+    ("stats"     "statistics"                                stats)
+    ("memory"    "show all memory"                       show-memory)
+    ("temp"      "generation temperature: (temp 1.5)"         set-temp)
+    ("creativity" "creativity bursts: (creativity on/off/0.2)" set-creativity)
+    ("tree" "scaffold a file tree (mark-fs): (tree query)" make-tree)
+    ("goals" "agent goals and log (from disk): (goals)" agent-log-show)
+    ("agent-clear" "wipe the agent's goals and log" agent-forget-state)
+    ("macro"     "create a macro: (macro name (x) \"text {x}\")" add-macro)
+    ("macros"    "show macros"                           show-macros)
+    ("run"       "run a macro: (run name args)"     run-macro)
+    ("macro-forget" "delete a macro: (macro-forget name)"     macro-forget)
+    ("macro-learn"  "learn macros from memory"            macro-learn)
+    ("code"      "define a function: (code name (x) \"(format nil ... x)\")" handle-code-form)
+    ("codes"     "show functions"                           show-codes)
+    ("code-forget" "delete a function: (code-forget name)"      code-forget)
+    ("goal"      "give the agent a goal: (goal \"show report\")" agent-run)
+    ("status"    "agent status"                           agent-status)
+    ("log"       "agent action log"                    agent-log-show)
+    ("stop"      "stop the agent"                          agent-stop)
+    ("persona"         "enable/show/clear a persona: (persona name|[nothing]|-)" persona-cmd)
+    ("persona-define"  "define a persona: (persona-define name traits...)" persona-define)
+    ("personas"        "list personas"                         persona-list)
+    ("persona-teach"   "feed a phrase into a persona: (persona-teach text)" persona-teach)
+    ("persona-speak"   "generate in a persona's style: (persona-speak [word])" persona-speak)
+    ("rules"     "who is alive, who is dead"               rules-show)
+    ("evolve"    "hold the generation trial right now"      evolve-rules)
+    ("revive"    "bring a dead rule back: (revive name)"    rule-revive)
+    ("language"  "switch UI language: (language en|ru|zh|ar)"  lang-cmd)
+    ("help"      "tool reference"                   help)))
 
 (defun help ()
-  (format t "марк v0.9 — инструменты (вызывай как в лиспе: (имя ...)):~%")
+  (say :help-head)
   (dolist (t* *tools*)
-    (format t "  (~a ...) — ~a~%" (first t*) (second t*)))
-  (format t "просто болтай — марк сам учится. поправка после догадки: правильно: ответ~%")
-  (format t "оценка ответа: + (сработало, закрепить) или - (не сработало, выбросить)~%")
-  (format t "персона: (персона имя) включить, (персона) показать, (персона -) снять — марк говорит в её духе~%")
-  (format t "правила живут и умирают: (правила) — кто жив, (эволюция) — суд, (воскресить имя) — вернуть~%"))
+    (format t "  (~a ...) — ~a~%" (first t*) (or (tool-hint (first t*)) (second t*))))
+  (say :help-foot1)
+  (say :help-foot2)
+  (say :help-foot3)
+  (say :help-foot4))
 
 (defun run-tool (name args)
   (let ((tool (find name *tools* :key #'first :test #'string-equal)))
@@ -391,13 +419,13 @@
                (if pos
                    (remember (string-trim " " (subseq args 0 pos))
                              (string-trim " " (subseq args (+ pos 2))))
-                   (format t "формат: !remember вопрос => ответ~%"))))
+                   (say :format-remember))))
             ((eq fn 'recall)
              (let ((r (recall args)))
-               (if r (format t "~a~%" (second r)) (format t "не помню~%"))))
+               (if r (format t "~a~%" (second r)) (say :recall-miss))))
             ((eq fn 'improvise)
              (format t "~a~%" (improvise (if (uiop:emptyp args) "ага" args))))
-            ((eq fn 'absorb) (absorb args) (format t "впитал~%"))
+            ((eq fn 'absorb) (absorb args) (say :absorbed))
             ((eq fn 'forget) (forget args))
             ((eq fn 'set-temp) (set-temp args))
             ((eq fn 'set-creativity) (set-creativity args))
@@ -428,51 +456,26 @@
             ((eq fn 'macro-forget) (macro-forget args))
             ((eq fn 'agent-run) (agent-run args))
             ((eq fn 'rule-revive) (rule-revive args))
+            ((eq fn 'lang-cmd) (lang-cmd args))
+            ((eq fn 'persona-cmd) (persona-cmd args))
             (t (funcall fn))))
-        (format t "нет такого инструмента. !help~%"))))
+        (say :no-tool))))
 
-;; ---------- самостоятельный выбор инструментов ----------
-
-(defparameter *tool-rules*
-  '(("сколько знаешь" "stats")
-    ("статистик" "stats")
-    ("покажи память" "memory")
-    ("что помнишь" "memory")
-    ("вся память" "memory")
-    ("забудь" "forget")
-    ("сгенерируй" "improvise")
-    ("придумай" "improvise")
-    ("сочини" "improvise")
-    ("креативность" "креативность")
-    ("разверни проект" "дерево")
-    ("создай структуру" "дерево")
-    ("сделай дерево" "дерево")
-    ("создай проект" "дерево")
-    ("построй структуру" "дерево")
-    ("почисти память" "dream")
-    ("приберись" "dream")
-    ("поспи" "dream")
-    ("умеешь" "help")
-    ("что умеешь" "help")
-    ("помощь" "help")
-    ("инструменты" "help")
-    ("стань" "персона")
-    ("кем ты" "персона")
-    ("включи персону" "персона")))
+;; ---------- autonomous tool selection ----------
 
 (defun detect-tool (text)
-  "самостоятельный выбор инструмента по ключевым словам -> (name args) или nil"
+  "autonomous tool choice by keywords -> (name args) or nil"
   (let ((norm (normalize text)))
-    (dolist (rule *tool-rules* nil)
-      (let ((pos (and (rule-alive-p "инструмент" (first rule)) (search (first rule) norm))))
+    (dolist (rule (lang-get :tool-rules) nil)
+      (let ((pos (and (rule-alive-p "tool" (first rule)) (search (first rule) norm))))
         (when pos
-          (rule-touch "инструмент" (first rule))
+          (rule-touch "tool" (first rule))
           (return-from detect-tool
             (list (second rule)
                   (string-trim " " (subseq norm (+ pos (length (first rule))))))))))))
 
 (defun call-by-name (name args)
-  "вызвать инструмент, макрос или определённую функцию по имени"
+  "call a tool, macro, or user-defined function by name"
   (cond
     ((find name *tools* :key #'first :test #'string-equal)
      (run-tool name (format nil "~{~a~^ ~}" args)))
@@ -481,11 +484,11 @@
     ((assoc name *codes* :key #'first :test #'string-equal)
      (handler-case
          (format t "~a~%" (apply (symbol-function (intern (string-upcase name))) args))
-       (error (e) (format t "ошибка вызова: ~a~%" e))))
-    (t (format t "нет такого инструмента, макроса или функции: ~a~%" name))))
+       (error (e) (format t "call error: ~a~%" e))))
+    (t (format t "no such tool, macro, or function: ~a~%" name))))
 
 (defun handle-code-form (args)
-  "обработать (code имя (арг...) тело) — сырые объекты, без конвертации в строку"
+  "handle (code name (args...) body) — raw objects, no conversion to string"
   (when (>= (length args) 2)
     (let* ((nm (first args))
            (params (second args))
@@ -498,7 +501,7 @@
       (add-code name plist bstr))))
 
 (defun str-args (items)
-  "список аргументов -> строка через пробел (символы — строчными, строки как есть)"
+  "arg list -> a space-separated string (symbols lowercased, strings as is)"
   (format nil "~{~a~^ ~}"
           (mapcar (lambda (a)
                     (if (stringp a)
@@ -507,7 +510,7 @@
                   items)))
 
 (defun execute-call (call)
-  "выполнить вызов из записи памяти: (имя аргументы...) — инструмент или макрос"
+  "run a call from a memory entry: (name args...) — a tool or a macro"
   (when (and (listp call) call)
     (let ((name (string-downcase (symbol-name (first call))))
           (args (rest call)))
@@ -515,29 +518,11 @@
                              args
                              (uiop:split-string (str-args args) :separator '(#\Space)))))))
 
-;; ---------- ELIZA (классика 1966) ----------
-
-(defparameter *eliza-rules*
-  '(("я хочу" "почему ты хочешь ~a?")
-    ("я не могу" "что тебе мешает ~a?")
-    ("я боюсь" "чего ты боишься — ~a?")
-    ("я ненавижу" "почему ты ненавидишь ~a?")
-    ("я люблю" "что тебе нравится в ~a?")
-    ("меня" "расскажи больше про ~a")
-    ("моя" "расскажи про свою ~a")
-    ("мой" "расскажи про свой ~a")
-    ("всегда" "можешь привести пример, когда это всегда?")
-    ("никогда" "точно ли никогда?")
-    ("почему" "почему ты так думаешь?")
-    ("все" "все? кто именно?")
-    ("никто" "совсем никто?")
-    ("ты" "почему ты говоришь обо мне?")))
+;; ---------- ELIZA (classic 1966) ----------
 
 (defun mirror (text)
-  "отзеркалить фразу: я->ты, моя->твоя, меня->тебя..."
-  (let ((repl '(("я" . "ты") ("меня" . "тебя") ("мне" . "тебе")
-                ("мой" . "твой") ("моя" . "твоя") ("моё" . "твоё")
-                ("мои" . "твои") ("мы" . "вы") ("нас" . "вас"))))
+  "mirror the phrase: I->you, my->your, me->you... (pairs come from lang)"
+  (let ((repl (lang-get :mirror-pairs)))
     (format nil "~{~a~^ ~}"
             (mapcar (lambda (w)
                       (let ((hit (assoc w repl :test #'string=)))
@@ -545,28 +530,28 @@
                     (words-all text)))))
 
 (defun eliza-reply (text)
-  "элиза-рефлексы: найти правило, отзеркалить хвост фразы. nil если не сработало"
+  "eliza reflexes: find a rule, mirror the phrase tail. nil if nothing fired"
   (let ((norm (normalize text)))
-    (dolist (rule *eliza-rules* nil)
-      (let ((pos (and (rule-alive-p "элиза" (first rule)) (search (first rule) norm))))
+    (dolist (rule (lang-get :eliza-rules) nil)
+      (let ((pos (and (rule-alive-p "eliza" (first rule)) (search (first rule) norm))))
         (when pos
-          (rule-touch "элиза" (first rule))
+          (rule-touch "eliza" (first rule))
           (let ((tail (string-trim " " (subseq norm (+ pos (length (first rule)))))))
             (return-from eliza-reply
               (if (string= tail "")
-                  (second rule)  ; правило без хвоста — без подстановки
+                  (second rule)  ; rule without a tail — no substitution
                   (format nil (second rule) (mirror tail))))))))))
 
 
-;; ---------- ПРАВИЛА: ЖИЗНЬ И СМЕРТЬ (v0.7) ----------
-;; у каждого правила есть здоровье: сработало — растёт, не срабатывало за поколение — падает.
-;; на нуле правило умирает (перестаёт применяться), но его можно воскресить.
+;; ---------- RULES: LIFE AND DEATH (v0.7) ----------
+;; every rule has health: it fired — it grows, it didn't fire for a generation — it drops.
+;; at zero the rule dies (stops being applied), but it can be revived.
 
 (defvar *rules-file* (merge-pathnames "rules.lisp" *self-dir*))
-(defvar *rule-stat* '())        ; (((вид имя) за-поколение здоровье всего) ...)
+(defvar *rule-stat* '())        ; (((kind name) per-generation health total) ...)
 (defvar *generation* 1)
 (defvar *epoch-ticks* 0)
-(defparameter *epoch-size* 20)      ; сколько услышанных реплик = одно поколение
+(defparameter *epoch-size* 20)      ; how many heard utterances make one generation
 (defparameter *rule-max-hp* 3.0)
 (defparameter *rule-reward* 0.5)
 (defparameter *rule-decay* 1.0)
@@ -579,7 +564,7 @@
   (assoc (rule-key kind name) *rule-stat* :test #'equal))
 
 (defun rule-register (kind name)
-  "рождение: правило попадает в реестр, если его там ещё нет"
+  "birth: a rule enters the registry if it isn't there yet"
   (or (rule-entry kind name)
       (car (push (list (rule-key kind name) 0 (coerce *rule-max-hp* 'float) 0)
                  *rule-stat*))))
@@ -593,7 +578,7 @@
            (format nil "~a/~a" (first (first b)) (second (first b)))))
 
 (defun rule-touch (kind name)
-  "правило сработало — счётчик и здоровье вверх"
+  "the rule fired — counter and health go up"
   (let ((e (rule-register kind name)))
     (incf (second e))
     (incf (fourth e))
@@ -605,11 +590,11 @@
       (with-open-file (out *rules-file* :direction :output
                                        :if-exists :supersede
                                        :if-does-not-exist :create)
-        (format out ";; правила марка — здоровье и статистика (его жизнь)~%(~%")
+        (format out ";; mark's rules — health and statistics (his life)~%(~%")
         (dolist (e *rule-stat*)
           (format out " (~s ~a ~,2f ~a)~%" (first e) (second e) (third e) (fourth e)))
         (format out " (generation ~a))~%" *generation*))
-    (error (e) (format t "~~ не смог сохранить правила: ~a~%" e))))
+    (error (e) (format t "~~ could not save rules: ~a~%" e))))
 
 (defun load-rules ()
   (when (probe-file *rules-file*)
@@ -625,10 +610,10 @@
               (dolist (item data)
                 (when (and (listp item) (eq (first item) 'generation))
                   (setf *generation* (second item)))))))
-      (error (e) (format t "~~ не смог прочитать правила: ~a~%" e)))))
+      (error (e) (format t "~~ could not read rules: ~a~%" e)))))
 
 (defun evolve-rules (&optional (verbose t))
-  "суд поколения: чем не пользовались — теряет здоровье, на нуле умирает"
+  "generation trial: whatever wasn't used loses health, at zero it dies"
   (let ((died '()) (survived 0))
     (dolist (e *rule-stat*)
       (if (> (second e) 0)
@@ -646,15 +631,15 @@
     (incf *generation*)
     (save-rules)
     (when verbose
-      (format t "поколение ~a: выжило ~a, умерло ~a~@[ — ~{~a~^, ~}~]~%"
+      (format t "generation ~a: survived ~a, died ~a~@[ — ~{~a~^, ~}~]~%"
               *generation* survived (length died) (reverse died)))
     (values)))
 
 (defun rules-show ()
   (if (null *rule-stat*)
-      (format t "правил в реестре нет~%")
+      (format t "no rules in the registry~%")
       (progn
-        (format t "правила — поколение ~a, до суда ещё ~a реплик~%"
+        (format t "rules — generation ~a, ~a utterances until the next trial~%"
                 *generation* (max 0 (- *epoch-size* *epoch-ticks*)))
         (let ((live 0) (dead 0))
           (dolist (e (sort (copy-list *rule-stat*) #'rule-older-p))
@@ -665,18 +650,18 @@
               (if (<= hp 0)
                   (progn
                     (incf dead)
-                    (format t "  ☠ ~a/~a — мертво (срабатывало ~a раз)~%" kind name total))
+                    (format t "  ☠ ~a/~a — dead (fired ~a times)~%" kind name total))
                   (progn
                     (incf live)
-                    (format t "  ~a ~a/~a — здоровье ~,1f, срабатывало ~a~%"
-                            (if (>= hp *rule-max-hp*) "живо" "слабо") kind name hp total)))))
-          (format t "живых: ~a, мёртвых: ~a. воскресить: (воскресить имя)~%" live dead)))))
+                    (format t "  ~a ~a/~a — health ~,1f, fired ~a~%"
+                            (if (>= hp *rule-max-hp*) "alive" "weak") kind name hp total)))))
+          (format t "alive: ~a, dead: ~a. revive: (revive name)~%" live dead)))))
 
 (defun rule-revive (args)
-  "вернуть мёртвое правило к жизни: (воскресить имя)"
+  "bring a dead rule back to life: (revive name)"
   (let ((name (string-downcase (string-trim " " (format nil "~a" (or args ""))))))
     (if (uiop:emptyp name)
-        (format t "формат: (воскресить имя-правила)~%")
+        (format t "format: (revive rule-name)~%")
         (let ((found '()))
           (dolist (e *rule-stat*)
             (when (string= (second (first e)) name)
@@ -686,11 +671,11 @@
           (if found
               (progn
                 (save-rules)
-                (format t "воскресил ~{~a~^, ~} — здоровье ~a~%" found *rule-max-hp*))
-              (format t "нет правила с именем ~a~%" name))))))
+                (format t "revived ~{~a~^, ~} — health ~a~%" found *rule-max-hp*))
+              (format t "no rule named ~a~%" name))))))
 
 (defun rule-tick ()
-  "каждая услышанная реплика — тик; на границе поколения суд"
+  "every heard utterance is a tick; at the generation boundary, the trial"
   (incf *epoch-ticks*)
   (when (>= *epoch-ticks* *epoch-size*)
     (evolve-rules t))
@@ -698,17 +683,18 @@
     (save-rules)))
 
 (defun rule-seed ()
-  "внести встроенные правила в реестр"
-  (dolist (r *eliza-rules*) (rule-register "элиза" (first r)))
-  (dolist (r *tool-rules*) (rule-register "инструмент" (first r))))
+  "seed the built-in rules into the registry — for BOTH languages, so switching keeps health"
+  (dolist (tbl *lang-tables*)
+    (dolist (r (getf (cdr tbl) :eliza-rules)) (rule-register "eliza" (first r)))
+    (dolist (r (getf (cdr tbl) :tool-rules)) (rule-register "tool" (first r)))))
 
 (load-rules)
 (rule-seed)
 
-;; ---------- МАКРОСЫ ----------
+;; ---------- MACROS ----------
 
 (defvar *macros-file* (merge-pathnames "macros.lisp" *load-pathname*))
-(defvar *macros* '())  ; ((имя (параметры...) шаблон) ...)
+(defvar *macros* '())  ; ((name (params...) template) ...)
 
 (defun load-macros ()
   (setf *macros* '())
@@ -727,7 +713,7 @@
         (prin1 *macros* out)))))
 
 (defun str-replace-all (old new s)
-  "заменить все вхождения old на new в строке s"
+  "replace all occurrences of old with new in string s"
   (let ((pos (search old s)))
     (if pos
         (str-replace-all old new
@@ -736,7 +722,7 @@
         s)))
 
 (defun macro-expand (name args)
-  "развернуть макрос: подставить аргументы в шаблон {параметр} (регистр не важен)"
+  "expand a macro: substitute args into the {parameter} template (case-insensitive)"
   (let ((m (assoc name *macros* :test #'string-equal)))
     (when m
       (let ((result (third m)))
@@ -752,11 +738,11 @@
   (setf *macros* (cons (list (string-downcase name) params template)
                        (remove-if (lambda (m) (string-equal (first m) name)) *macros*)))
   (save-macros)
-  (format t "макрос ~a (~{~a~^ ~}) создан~%" (string-downcase name) params))
+  (format t "macro ~a (~{~a~^ ~}) created~%" (string-downcase name) params))
 
 (defun show-macros ()
   (if (null *macros*)
-      (format t "макросов нет. !macro имя (x) => текст с {x}~%")
+      (format t "no macros. !macro name (x) => text with {x}~%")
       (dolist (m *macros*)
         (format t "~a (~{~a~^ ~}) => ~a~%" (first m) (second m) (third m)))))
 
@@ -764,38 +750,38 @@
   (let ((exp (macro-expand name args)))
     (if exp
         (format t "~a~%" exp)
-        (format t "нет такого макроса: ~a~%" name))))
+        (format t "no such macro: ~a~%" name))))
 
 (defun macro-forget (name)
   (setf *macros* (remove-if (lambda (m) (string-equal (first m) name)) *macros*))
   (save-macros)
-  (format t "макрос ~a забыт~%" name))
+  (format t "macro ~a forgotten~%" name))
 
 (defun macro-learn ()
-  "обучение макросам: пары 'W X => ответ' становятся макросами W(x) => ответ"
+  "macro learning: 'W X => answer' pairs become macros W(x) => answer"
   (let ((made 0))
     (dolist (entry *memory*)
       (let* ((qw (words-all (first entry)))
              (name (first qw)))
         (when (and name (= (length qw) 2)
                    (not (assoc name *macros* :test #'string-equal)))
-          (push (list name (list "x") (second entry) t) *macros*)  ; t = авто, не перехватывает диалог
+          (push (list name (list "x") (second entry) t) *macros*)  ; t = auto, does not hijack the dialogue
           (incf made))))
     (save-macros)
-    (format t "обучено макросов: ~a~%" made)))
+    (format t "macros learned: ~a~%" made)))
 
 (defun try-macro-call (text)
-  "если текст начинается с имени РУЧНОГО макроса — развернуть его с остатком как аргументами"
+  "if the text starts with a HAND-made macro name — expand it with the rest as args"
   (let ((words (words-all text)))
     (when words
       (let ((m (assoc (first words) *macros* :test #'string-equal)))
-        (when (and m (not (fourth m)))  ; авто-макросы не перехватывают диалог
+        (when (and m (not (fourth m)))  ; auto-macros do not hijack the dialogue
           (macro-expand (first words) (rest words)))))))
 
-;; ---------- САМОПРОГРАММИРОВАНИЕ (функции на лету) ----------
+;; ---------- SELF-PROGRAMMING (functions on the fly) ----------
 
 (defvar *codes-file* (merge-pathnames "codes.lisp" *load-pathname*))
-(defvar *codes* '())  ; ((имя (аргументы...) "тело-выражение") ...)
+(defvar *codes* '())  ; ((name (args...) "body-expression") ...)
 
 (defun load-codes ()
   (setf *codes* '())
@@ -806,7 +792,7 @@
                 until (eq form :eof)
                 do (when (listp form) (setf *codes* (append *codes* form)))))
       (error () nil)))
-  ;; компилируем сохранённые функции
+  ;; compile the saved functions
   (dolist (c *codes*)
     (compile-code c)))
 
@@ -817,54 +803,54 @@
         (prin1 *codes* out)))))
 
 (defun compile-code (c)
-  "собрать defun из (имя (арги) тело) и выполнить"
+  "build a defun from (name (args) body) and eval it"
   (handler-case
       (let ((form (read-from-string
                    (format nil "(defun ~a (~{~a~^ ~}) ~a)"
                            (first c) (second c) (third c)))))
         (eval form)
         t)
-    (error (e) (format t "⚠ код не скомпилировался: ~a~%" e) nil)))
+    (error (e) (format t "⚠ code failed to compile: ~a~%" e) nil)))
 
 (defun add-code (name params body)
   (setf *codes* (cons (list (string-downcase name) params body)
                       (remove-if (lambda (c) (string-equal (first c) name)) *codes*)))
   (if (compile-code (list (string-downcase name) params body))
-      (progn (save-codes) (format t "функция ~a (~{~a~^ ~}) определена~%" (string-downcase name) params))
-      (format t "функция не сохранена~%")))
+      (progn (save-codes) (format t "function ~a (~{~a~^ ~}) defined~%" (string-downcase name) params))
+      (format t "function not saved~%")))
 
 (defun show-codes ()
   (if (null *codes*)
-      (format t "функций нет. (code имя (x) \"(format nil ... x)\")~%")
+      (format t "no functions. (code name (x) \"(format nil ... x)\")~%")
       (dolist (c *codes*)
         (format t "~a (~{~a~^ ~}) => ~a~%" (first c) (second c) (third c)))))
 
 (defun code-forget (name)
   (setf *codes* (remove-if (lambda (c) (string-equal (first c) name)) *codes*))
   (save-codes)
-  (format t "функция ~a забыта~%" name))
+  (format t "function ~a forgotten~%" name))
 
-;; ---------- НАСТОЯЩИЙ АГЕНТ: цели, планировщик, цикл ----------
+;; ---------- REAL AGENT: goals, planner, loop ----------
 
-(defvar *agent-goals* '())  ; очередь целей (строки)
-(defvar *agent-plan* '())   ; текущий план: (("инструмент" "аргументы") ...)
-(defvar *agent-log* '())    ; журнал действий
+(defvar *agent-goals* '())  ; goal queue (strings)
+(defvar *agent-plan* '())   ; current plan: (("tool" "args") ...)
+(defvar *agent-log* '())    ; action log
 (defvar *agent-busy* nil)
 
-;; v1.0: АВТОНОМНОСТЬ — цели и журнал живут на диске между сессиями
+;; v1.0: AUTONOMY — goals and log live on disk between sessions
 (defvar *agent-state-file* (merge-pathnames "agent-state.lisp" *self-dir*))
 
 (defun save-agent-state ()
-  "сохранить цели и журнал на диск (чтоб Марк помнил их между запусками)"
+  "save goals and log to disk (so Mark remembers them between runs)"
   (handler-case
       (with-open-file (out *agent-state-file* :direction :output :if-exists :supersede)
         (with-standard-io-syntax
           (let ((*print-case* :downcase) (*print-pretty* t))
             (prin1 (list :goals *agent-goals* :log *agent-log*) out))))
-    (error (e) (format t "⚠ не сохранил состояние агента: ~a~%" e))))
+    (error (e) (format t "⚠ could not save agent state: ~a~%" e))))
 
 (defun load-agent-state ()
-  "загрузить цели и журнал с диска (зовётся при старте)"
+  "load goals and log from disk (called on startup)"
   (when (probe-file *agent-state-file*)
     (handler-case
         (with-open-file (in *agent-state-file*)
@@ -872,31 +858,31 @@
             (when (listp st)
               (setf *agent-goals* (or (getf st :goals) '())
                     *agent-log* (or (getf st :log) '())))))
-      (error (e) (format t "⚠ не прочитал состояние агента: ~a~%" e)))))
+      (error (e) (format t "⚠ could not read agent state: ~a~%" e)))))
 
 (defun agent-forget-state ()
-  "стереть цели и журнал (и на диске)"
+  "wipe goals and log (and on disk)"
   (setf *agent-goals* '() *agent-log* '())
   (save-agent-state)
-  (format t "состояние агента стёрто~%"))
+  (format t "agent state wiped~%"))
 
 (defun log-agent (fmt &rest args)
-  "записать действие в журнал, показать и сохранить на диск"
+  "log an action, print it, and save to disk"
   (push (apply #'format nil fmt args) *agent-log*)
-  (format t "  [агент] ~a~%" (apply #'format nil fmt args))
+  (format t "  [agent] ~a~%" (apply #'format nil fmt args))
   (save-agent-state))
 
 (defun agent-think (goal)
-  "ПЛАНИРОВЩИК: цель -> последовательность инструментов (эвристики по словам)"
+  "PLANNER: goal -> a sequence of tools (word heuristics)"
   (let ((g (normalize goal)))
     (cond
-      ((or (search "отчёт" g) (search "отчет" g)
+      ((or (search "report" g) (search "отчет" g)
            (search "покажи всё" g) (search "сколько" g))
        '(("stats" "") ("macros" "") ("codes" "") ("memory" "")))
-      ((or (search "учись" g) (search "обучись" g)
+      ((or (search "learn" g) (search "обучись" g)
            (search "выучи" g) (search "тренир" g))
        '(("macro-learn" "") ("dream" "") ("stats" "")))
-      ((or (search "чисти" g) (search "прибери" g)
+      ((or (search "clean" g) (search "прибери" g)
            (search "убери" g) (search "порядок" g))
        '(("dream" "") ("stats" "")))
       ((or (search "поговори" g) (search "сам с собой" g))
@@ -904,48 +890,48 @@
       (t '(("help" "") ("stats" ""))))))
 
 (defun agent-step ()
-  "один шаг цикла: выполнить первый пункт плана"
+  "one loop step: execute the first plan item"
   (if (null *agent-plan*)
       (progn
         (setf *agent-busy* nil)
-        (format t "~%  [агент] ✔ цель выполнена~%")
+        (format t "~%  [agent] ✔ goal complete~%")
         nil)
       (let* ((step (pop *agent-plan*))
              (tool (first step))
              (args (second step)))
-        (log-agent "шаг: (~a ~a)" tool args)
+        (log-agent "step: (~a ~a)" tool args)
         (call-by-name tool (if (uiop:emptyp args)
                                '()
                                (uiop:split-string args :separator '(#\Space))))
         t)))
 
 (defun agent-run (goal)
-  "ПОЛНЫЙ ЦИКЛ: план -> выполнение шагов (макс 10, чтобы не зациклился)"
+  "FULL CYCLE: plan -> run the steps (max 10, so it doesn't loop)"
   (setf *agent-goals* (append *agent-goals* (list goal)))
   (setf *agent-plan* (agent-think goal))
   (setf *agent-busy* t)
-  (log-agent "цель: ~a" goal)
-  (format t "  [агент] план: ~{~a~^, ~}~%" (mapcar #'first *agent-plan*))
+  (log-agent "goal: ~a" goal)
+  (format t "  [agent] plan: ~{~a~^, ~}~%" (mapcar #'first *agent-plan*))
   (loop repeat 10 while *agent-busy* do (agent-step))
   (when *agent-busy*
     (setf *agent-busy* nil)
-    (format t "  [агент] лимит шагов — план обрезан~%")))
+    (format t "  [agent] step limit — plan truncated~%")))
 
 (defun agent-status ()
-  (format t "целей в очереди: ~a~%план: ~a~%занят: ~a~%"
+  (format t "goals queued: ~a~%plan: ~a~%busy: ~a~%"
           (length *agent-goals*) *agent-plan* *agent-busy*))
 
 (defun agent-log-show ()
   (if (null *agent-log*)
-      (format t "журнал пуст — агент ещё ничего не делал~%")
+      (format t "log is empty — the agent hasn't done anything yet~%")
       (dolist (e (reverse *agent-log*)) (format t "~a~%" e))))
 
 (defun agent-stop ()
   (setf *agent-plan* '() *agent-busy* nil)
   (save-agent-state)
-  (format t "агент остановлен~%"))
+  (format t "agent stopped~%"))
 
-;; ---------- ПЕРСОНЫ (марк становится персонажем) ----------
+;; ---------- PERSONAS (mark becomes a character) ----------
 
 (defun load-personas ()
   (setf *personas* '())
@@ -979,7 +965,7 @@
                   until (eq form :eof)
                   do (when (listp form) (setf *persona-memory* (append *persona-memory* form)))))
         (error () nil)))
-    ;; миграция 2/3 -> 4 (вопрос ответ вызов уверенность)
+    ;; migration 2/3 -> 4 (question answer call confidence)
     (setf *persona-memory*
           (mapcar (lambda (e)
                     (cond ((= (length e) 2) (list (first e) (second e) nil 1.0))
@@ -998,55 +984,55 @@
   (assoc name *personas* :test #'string-equal))
 
 (defun persona-define (name &rest traits)
-  "определить/перезаписать персону: (персона-define имя [характер ...])"
+  "define/overwrite a persona: (persona-define name [traits ...])"
   (let ((n (string-downcase (string-trim " " name))))
     (setf *personas*
           (cons (list n (mapcar #'string-downcase traits))
                 (remove-if (lambda (p) (string-equal (first p) n)) *personas*)))
     (save-personas)
-    (format t "персона ~a определена: ~{~a~^, ~}~%" n traits)))
+    (format t "persona ~a defined: ~{~a~^, ~}~%" n traits)))
 
 (defun persona-set (name)
-  "активировать персону (загрузить её память). нет такой — создаст пустую"
+  "activate a persona (load its memory). if missing — creates an empty one"
   (let ((n (string-downcase (string-trim " " name))))
     (when *persona* (persona-save-memory *persona*))
     (unless (find-persona n) (persona-define n))
     (setf *persona* n)
     (persona-load-memory n)
-    (format t "персона: ~a (помнит ~a пар)~%" n (length *persona-memory*))))
+    (format t "persona: ~a (remembers ~a pairs)~%" n (length *persona-memory*))))
 
 (defun persona-clear ()
   (when *persona* (persona-save-memory *persona*))
   (setf *persona* nil *persona-memory* '())
-  (format t "персона снята~%"))
+  (format t "persona cleared~%"))
 
 (defun persona-current ()
   (if *persona*
       (let ((p (find-persona *persona*)))
-        (format t "активна персона: ~a" *persona*)
+        (format t "active persona: ~a" *persona*)
         (when (and p (second p)) (format t " (~{~a~^, ~})" (second p)))
-        (format t "~%помнит ~a пар.~%память:~%" (length *persona-memory*))
+        (format t "~%remembers ~a pairs.~%memory:~%" (length *persona-memory*))
         (dolist (e *persona-memory*)
           (format t "  ~a => ~a [~a]~%" (first e) (second e)
-                  (if (>= (fourth e) 0.9) "точно"
-                      (if (>= (fourth e) 0.5) "почти" "догадка")))))
-      (format t "персона не задана~%")))
+                  (if (>= (fourth e) 0.9) "exact"
+                      (if (>= (fourth e) 0.5) "almost" "guess")))))
+      (format t "no persona set~%")))
 
 (defun persona-list ()
   (if (null *personas*)
-      (format t "персон нет. (персона-define имя характер)~%")
+      (format t "no personas. (persona-define name traits)~%")
       (dolist (p *personas*)
         (format t "~a~@[ (~{~a~^, ~})~]~%" (first p) (second p)))))
 
 (defun persona-teach (text)
-  "научить активную персону фразе (в её корпус). пример: (персона-учить привет дружище)"
+  "teach the active persona a phrase (into its corpus). e.g. (persona-teach hello friend)"
   (uiop:run-program (list "python3" (namestring *markov-script*) "persona-learn"
                           (or *persona* "никто") text)
                     :output :string :ignore-error-status t)
-  (format t "персона ~a впитала фразу~%" (or *persona* "никто")))
+  (format t "persona ~a absorbed the phrase~%" (or *persona* "никто")))
 
 (defun persona-speak (&optional (seed "ага"))
-  "сгенерировать реплику в духе активной персоны (из её корпуса)"
+  "generate a line in the active persona's style (from its corpus)"
   (let ((out (uiop:run-program (list "python3" (namestring *markov-script*)
                                      "persona-generate" (or *persona* "никто")
                                      (or seed "ага") (format nil "~a" (effective-temperature)))
@@ -1054,7 +1040,7 @@
     (if (uiop:emptyp out) "..." (string-trim '(#\Newline #\Space) out))))
 
 (defun persona-cmd (args)
-  "обработать (персона ...): пусто — показать текущую; -/none — снять; иначе — включить"
+  "handle (persona ...): empty — show the current one; -/none — clear; otherwise — enable"
   (let ((a (string-trim " " (or args ""))))
     (cond
       ((string= a "") (persona-current))
@@ -1062,21 +1048,21 @@
        (persona-clear))
       (t (persona-set a)))))
 
-;; ---------- обработка сообщения ----------
+;; ---------- message handling ----------
 
 (defun process-message (l &optional (verbose t) (learn t))
-  "обработать одно сообщение. печатает ответ если verbose, возвращает строку ответа (или nil)
-learn=nil — не впитывать в корпус (для selfchat, чтобы не засорять корпус своим трёпом)"
+  "process one message. prints the reply if verbose, returns the reply string (or nil)
+learn=nil — don't absorb into the corpus (for selfchat, so it doesn't clutter the corpus with its own chatter)"
   (let ((l (string-trim '(#\Newline #\Space) l)))
     (cond
       ((string-equal l "exit") :exit)
       ((string-equal l "help") (help) nil)
-      ((or (string-equal l "+") (string-equal l "плюс"))
+      ((or (string-equal l "+") (string-equal l "плюс") (string-equal l "plus"))
        (praise) nil)
-      ((or (string-equal l "-") (string-equal l "минус"))
+      ((or (string-equal l "-") (string-equal l "минус") (string-equal l "minus"))
        (criticize) nil)
       ((uiop:string-prefix-p "(" l)
-       ;; лисповская форма: (имя аргументы...)
+       ;; Lisp form: (name args...)
        (handler-case
            (let ((form (read-from-string l)))
              (when (and (listp form) form)
@@ -1089,58 +1075,59 @@ learn=nil — не впитывать в корпус (для selfchat, чтоб
                                             (uiop:split-string (str-args args) :separator '(#\Space)))))))
              nil)
          (error () nil)))
+      ((uiop:string-prefix-p "language " l) (lang-cmd (subseq l 9)) nil)
       ((string-equal l "") nil)
-      ((uiop:string-prefix-p "правильно:" l)
+      ((or (uiop:string-prefix-p "правильно:" l) (uiop:string-prefix-p "correct:" l))
        (if *last-q*
-           (remember *last-q* (string-trim " " (subseq l 10)))
-           (format t "нечего исправлять~%"))
+           (remember *last-q* (string-trim " " (subseq l (if (uiop:string-prefix-p "правильно:" l) 10 8))))
+           (format t "nothing to correct~%"))
        nil)
       (t
-       ;; каждая реплика — тик жизни правил (v0.7)
+       ;; every utterance is a tick of rule life (v0.7)
        (rule-tick)
-       ;; v0.8: раз в *dream-every* реплик марк засыпает и пересобирает память
+       ;; v0.8: every *dream-every* utterances mark falls asleep and rebuilds memory
        (incf *since-dream*)
        (when (>= *since-dream* *dream-every*) (dream))
-       ;; самостоятельный выбор инструмента по ключевым словам
+       ;; autonomous tool choice by keywords
        (let ((tool (detect-tool l)))
          (if tool
              (progn
                (run-tool (first tool) (second tool))
                nil)
              (progn
-               ;; автообучение: всё, что слышит — впитывает (если learn)
+               ;; self-learning: everything it hears is absorbed (if learn)
                (when learn (absorb l))
                (let* ((hit (recall l))
                       (el (eliza-reply l))
                       (mx (try-macro-call l)))
                  (cond
-                   ;; явный вызов макроса — приоритетнее всего
+                   ;; an explicit macro call — the highest priority
                    (mx
                     (setf *last-q* l)
                     (when verbose (format t "~a~%" mx))
                     mx)
-                   ;; элиза важнее слабой догадки (conf < 0.5)
+                   ;; eliza beats a weak guess (conf < 0.5)
                    ((and el (or (null hit) (< (fourth hit) 0.5)))
                     (incf *guess-count*)
                     (setf *last-q* l)
                     (remember l el 0.4 nil)
                     (when verbose (format t "~a~%" el))
                     el)
-                   ;; сильная память (conf >= 0.5)
+                   ;; strong memory (conf >= 0.5)
                    (hit
                     (setf *last-q* (first hit))
                     (when verbose (format t "~a~%" (second hit)))
-                    ;; вызов инструмента из записи — после ответа
+                    ;; tool call stored in the entry — after the answer
                     (when (third hit) (execute-call (third hit)))
                     (second hit))
-                   ;; элиза без памяти
+                   ;; eliza without memory
                    (el
                     (incf *guess-count*)
                     (setf *last-q* l)
                     (remember l el 0.4 nil)
                     (when verbose (format t "~a~%" el))
                     el)
-                   ;; марковская догадка
+                   ;; markov guess
                    (t
                     (let ((g (improvise (or (first (words l)) "ага"))))
                       (incf *guess-count*)

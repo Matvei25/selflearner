@@ -1,6 +1,6 @@
-;;; МАРК v0.5 — чат-интерфейс (мозг в core.lisp)
-;;; Запуск: ./run.sh
-;;; Вид диалога: юзер: ... / марк: ...
+;;; MARK v0.5 — chat interface (the brain lives in core.lisp)
+;;; Run: ./run.sh
+;;; Dialogue view: user: ... / mark: ...
 
 (require :asdf)
 (load (merge-pathnames "core.lisp" *load-pathname*))
@@ -11,12 +11,12 @@
 (load-personas)
 (load-agent-state)
 
-(format t "марк v0.9 — учусь сам. !help — инструменты. (персона имя) — включить персонажа.~%")
+(say :banner)
 
 (loop for line = (read-line *standard-input* nil nil) while line do
   (let ((l (string-trim '(#\Newline #\Space) line)))
     (when (string-equal l "exit") (return))
     (unless (string= l "")
-      (format t "юзер: ~a~%" l)
-      (format t "марк: ")
+      (format t "~a: ~a~%" "user" l)
+      (format t "mark: ")
       (process-message l))))

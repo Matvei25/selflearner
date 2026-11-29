@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="ru">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Марк — веб-чат</title>
+<title>Mark — web chat</title>
 <style>
   :root{ --bg:#0d1117; --panel:#161b22; --border:#30363d;
          --accent:#22d3ee; --us:#2f6fed; --mk:#1f2a3a; }
@@ -32,15 +32,15 @@
 <body>
 <div class="app">
   <header>
-    <div class="logo">М</div>
-    <h1>Марк — самому себя растит</h1>
-    <span class="dot" title="онлайн"></span>
+    <div class="logo">M</div>
+    <h1>Mark — grows himself</h1>
+    <span class="dot" title="online"></span>
   </header>
   <div class="chat" id="chat">
-    <div class="msg sys">Марк онлайн. Пиши — он учится на каждом сообщении. (персона имя) — включить персонажа.</div>
+    <div class="msg sys">Mark is online. Type — he learns from every message. (persona name) — enable a persona.</div>
   </div>
   <footer>
-    <input id="in" placeholder="напиши Марку..." autocomplete="off">
+    <input id="in" placeholder="write to Mark..." autocomplete="off">
     <button id="go">→</button>
   </footer>
 </div>
@@ -54,13 +54,13 @@ async function send(e){
   if(e && e.key && e.key!=='Enter') return;
   const msg=inp.value.trim(); if(!msg) return;
   inp.value=''; add('user',msg);
-  const d=add('mark','…');           // временная "думает"
+  const d=add('mark','…');           // temporary "thinking"
   try{
     const r=await fetch('/chat',{method:'POST',headers:{'Content-Type':'application/json'},
                  body:JSON.stringify({msg})});
     const j=await r.json();
-    d.textContent=j.reply || '(пусто)';
-  }catch(err){ d.textContent='(связь упала: '+err+')'; }
+    d.textContent=j.reply || '(empty)';
+  }catch(err){ d.textContent='(connection lost: '+err+')'; }
   chat.scrollTop=chat.scrollHeight;
 }
 inp.addEventListener('keydown', send);

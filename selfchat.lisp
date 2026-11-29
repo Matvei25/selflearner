@@ -1,7 +1,7 @@
-;;; МАРК1 и МАРК2 говорят друг с другом — чат двух агентов
-;;; Запуск: ./selfchat.sh [число шагов]
-;;; марк1 (температура 1.0) и марк2 (температура 1.6) — две персоны,
-;;; оба используют один мозг (core.lisp) и общую память, учатся друг на друге.
+;;; MARK1 and MARK2 talk to each other — a chat between two agents
+;;; Run: ./selfchat.sh [number of steps]
+;;; mark1 (temperature 1.0) and mark2 (temperature 1.6) — two personas,
+;;; both share one brain (core.lisp) and one memory, learning from each other.
 
 (require :asdf)
 (load (merge-pathnames "core.lisp" *load-pathname*))
@@ -12,11 +12,11 @@
 (load-personas)
 
 (defun rand-word (text)
-  "случайное первое слово из текста (для seed генератора), без стоп-слов"
-  (or (first (words text)) (first (words-all text)) "марк"))
+  "a random first word from the text (as the generator seed), no stop words"
+  (or (first (words text)) (first (words-all text)) "mark"))
 
 (defun fresh-answer (q prev &optional (history '()))
-  "сгенерировать ответ, который не повторяет вопрос q, prev и недавнюю историю"
+  "generate an answer that doesn't repeat the question q, prev, or the recent history"
   (loop repeat 8
         for seed = (rand-word q) then (or (rand-word prev) (rand-word q))
         for c = (improvise (or seed ""))
@@ -25,30 +25,30 @@
                   (not (string-equal c prev))
                   (not (member c history :test #'string-equal)))
           do (return c)
-        finally (return (improvise ""))))  ; совсем застрял — случайная фраза
+        finally (return (improvise ""))))  ; completely stuck — random phrase
 
-(defun self-chat (&optional (n 10) (start "привет марк2, о чём поговорим"))
-  (format t "=== марк1 и марк2 говорят друг с другом — ~a шагов ===~%" n)
+(defun self-chat (&optional (n 10) (start "hi mark2, what shall we talk about"))
+  (format t "=== mark1 and mark2 talk to each other — ~a steps ===~%" n)
   (let ((q start)
         (prev nil)
-        (history '()))  ; последние ответы, чтобы ловить циклы A->B->A->B
+        (history '()))  ; the latest answers, to catch A->B->A->B loops
     (dotimes (i n)
-      ;; марк1 задаёт вопрос, марк2 отвечает — и наоборот
+      ;; mark1 asks, mark2 answers — and vice versa
       (let* ((mk1 (evenp i))
-             (speaker (if mk1 "марк1" "марк2"))
-             (answerer (if mk1 "марк2" "марк1")))
-        ;; разные персоны: марк1 спокойный, марк2 дикий
+             (speaker (if mk1 "mark1" "mark2"))
+             (answerer (if mk1 "mark2" "mark1")))
+        ;; different personas: mark1 is calm, mark2 is wild
         (setf *temperature* (if mk1 1.0 1.6))
         (format t "~%[~a] ~a: ~a~%" (1+ i) speaker q)
-        (let ((a (process-message q nil nil)))  ; learn=nil — не засоряем корпус своим трёпом
+        (let ((a (process-message q nil nil)))  ; learn=nil — don't pollute the corpus with our chit-chat
           (cond
-            ;; зациклился, пусто, повторился или уже было недавно — свежий ответ
+            ;; looped, empty, repeated, or seen recently — take a fresh answer
             ((or (null a) (string= a "") (string-equal a q) (string-equal a prev)
                  (member a history :test #'string-equal))
              (setf a (fresh-answer q prev history)))
-            ;; 25% — отвечающий сам задаёт встречный вопрос
+            ;; 25% of the time the answerer asks a counter-question
             ((< (random 100) 25)
-             (setf a (format nil "а что такое ~a?" (rand-word prev)))))
+             (setf a (format nil "and what is ~a?" (rand-word prev)))))
           (format t "   ~a: ~a~%" answerer a)
           (setf prev a)
           (setf history (append (list a) history))
@@ -56,7 +56,7 @@
             (setf history (subseq history 0 12)))
           (setf q a)))))
   (terpri)
-  (format t "=== итог ===~%")
+  (format t "=== summary ===~%")
   (stats))
 
 (let ((n (or (parse-integer (first (uiop:command-line-arguments)) :junk-allowed t) 10)))
