@@ -14,11 +14,21 @@ Subcommands (compatible with the old markov.py):
 New:
   dump [seed] [--len N] -- phrase + which context fired (debug)
 """
-import random, re, sys, os, pickle, collections
+import random, re, sys, os, pickle, collections, shutil
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CORPUS = os.path.join(HERE, "corpus.txt")
+DEFAULT_CORPUS = os.path.join(HERE, "default_corpus.txt")  # seed shipped in git
 LANG = os.environ.get("MARKOV_LANG")  # en | ru | zh | ar (empty = no filter)
+
+
+def ensure_corpus(corpus=CORPUS, default=DEFAULT_CORPUS):
+    """corpus.txt is runtime state (grown by absorb), so it is not tracked.
+    The first run seeds it from default_corpus.txt instead of starting empty."""
+    if not os.path.exists(corpus) and os.path.exists(default):
+        shutil.copyfile(default, corpus)
+        return True
+    return False
 
 MAX_ORDER = 5      # maximum context depth (words)
 P_ESCAPE = 0.30    # probability of "escaping" to a shorter level (anti-quote)
@@ -297,6 +307,7 @@ def stats(corpus=CORPUS):
 
 
 if __name__ == "__main__":
+    ensure_corpus()
     argv = list(sys.argv[1:])
     limit = 15
     style = "normal"

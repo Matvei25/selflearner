@@ -76,7 +76,9 @@ CJK note: Chinese has no spaces, so `normalize` splits it per character
 1. **Memory** (`memory.lisp`) — `(question answer call confidence)` quadruples.
    `recall` matches by word intersection; guesses are stored with confidence 0.4.
 2. **Corpus** (`corpus.txt`) — one shared file for all four languages: every line Mark
-   hears, plus whatever you feed him.
+   hears, plus whatever you feed him. On the first run it is seeded from
+   `default_corpus.txt` (73 phrases x 4 languages) and then grows; it is runtime state, so
+   git does not track it.
 3. **Markov chain** (`markov.py`) — variable order (up to 5) with interpolation between
    context lengths, temperature and creativity spikes.
 4. If Mark does not know an answer he says so and improvises a phrase. You teach him,
@@ -125,7 +127,10 @@ OVERWRITES the current memory, so back it up first).
 core.lisp      brain: memory, recall, ELIZA, rules, macros, agent, process-message
 lang.lisp      language tables: EN / RU / ZH / AR (data only)
 memory.lisp    persisted question → answer pairs
-corpus.txt     one shared corpus for all four languages
+corpus.txt     runtime corpus: everything Mark has heard (not tracked by git)
+default_corpus.txt
+               the base corpus shipped with the repo (73 phrases x 4); the first run
+               copies it to corpus.txt when corpus.txt is missing
 markov.py      phrase generator (variable order, --lang filter)
 brain.lisp     console chat loop
 agent.sh       agent mode with planner/journal
