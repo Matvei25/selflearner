@@ -236,37 +236,55 @@ def generate(seed="ага", limit=15, temp=None, corpus=CORPUS, explain=False,
             pool = [k for k in seeds_by_lang.values() for k in k] if seeds_by_lang else []
         return random.choice(pool) if pool else None
 
-    out = tokens(seed)
-    if lang and out and script_of(out[0]) != lang:
-        out = []                     # seed is in the wrong alphabet — take one of our own
-    if not out:
+    base = tokens(seed)
+    if lang and base and script_of(base[0]) != lang:
+        base = []                    # seed is in the wrong alphabet — take one of our own
+
+    def rand_seed():
         s0 = pick_seed()
-        out = [s0] if s0 else list(random.choice([k for k in idx if not k.startswith("__")]).split())
+        if s0:
+            return [s0] if isinstance(s0, str) else list(s0)
+        keys = [k for k in idx if not k.startswith("__")]
+        return list(random.choice(keys).split()) if keys else []
+
+    if not base:
+        base = rand_seed()
+
     phrases_raw = []              # completed phrases
-    seg = list(out)               # current phrase
-    used = None
-    steps = 0
     MIN_PHRASE = 3                # do not end a phrase shorter than three words
-    while steps < limit:
-        # EOL is always banned: we set the length ourselves, otherwise the phrase breaks on the first word
-        w, ctx = next_word(idx, seg, t, ban=(EOL,), top_p=cfg["top_p"],
-                           min_count=cfg["min_count"], escape=cfg["escape"], lang=lang)
-        if w is None:
+    steps = 0
+    # A seed whose chain has no continuation used to be echoed back verbatim.
+    # Now a dead end restarts from a random seed instead (up to 4 tries).
+    # A given seed is honoured: a dead end returns it unchanged (the caller decides).
+    # Only a seedless call may pick a fresh random start.
+    tries = 4 if not (seed or "").strip() else 1
+    for attempt in range(tries):
+        start = base if attempt == 0 else rand_seed()
+        if not start:
             break
-        used = ctx
-        steps += 1
-        seg.append(w)
-        # we decide ourselves when the phrase is over
-        if len(seg) >= MIN_PHRASE and random.random() < P_STOP:
-            phrases_raw.append(seg)
-            if random.random() < P_CONTINUE and steps < limit:
-                s1 = pick_seed()
-                seg = [s1] if s1 else seg[-1:]
-                steps += len(seg)
-            else:
+        seg = list(start)             # current phrase
+        steps = 0
+        while steps < limit:
+            # EOL is always banned: we set the length ourselves, otherwise the phrase breaks on the first word
+            w, ctx = next_word(idx, seg, t, ban=(EOL,), top_p=cfg["top_p"],
+                               min_count=cfg["min_count"], escape=cfg["escape"], lang=lang)
+            if w is None:
                 break
-    if seg:
-        phrases_raw.append(seg)
+            steps += 1
+            seg.append(w)
+            # we decide ourselves when the phrase is over
+            if len(seg) >= MIN_PHRASE and random.random() < P_STOP:
+                phrases_raw.append(seg)
+                if random.random() < P_CONTINUE and steps < limit:
+                    s1 = pick_seed()
+                    seg = [s1] if s1 else seg[-1:]
+                    steps += len(seg)
+                else:
+                    break
+        if steps > 0:
+            if seg:
+                phrases_raw.append(seg)
+            break
 
     phrases = []
     for s in phrases_raw:

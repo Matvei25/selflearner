@@ -10,6 +10,7 @@
 (load-codes)
 (load-personas)
 (load-agent-state)
+(load (merge-pathnames "eliza2.lisp" *load-pathname*))
 
 (say :banner *version*)
 

@@ -54,7 +54,39 @@ learns from it on his own.
 
 Correcting a guess: `correct: answer` (or `правильно: answer`); rating: `+` / `-`.
 
-## Languages (v1.1)
+## ELIZA 2.0 — Mark decides (`eliza2.lisp`)
+
+The core answers one message at a time; `eliza2.lisp` wraps `process-message`
+and turns answering into a **competition of candidates**, not a rule cascade.
+ELIZA is one voice of six, never the priority layer. Loaded after the brain
+(`brain.lisp`, `api-brain.lisp`).
+
+For a message Mark builds candidates and each gets a score:
+
+| source | when it speaks | score |
+|---|---|---|
+| `count` | insults / praise counters — the only canned lines left, and they are state, not a script | 75 |
+| `followup` | short «а почему / и что» — memory looked up with the PREVIOUS question | 95 |
+| `memory` | exact words found in memory | 100 + 3/wоrd |
+| `memory-stem` | same after cutting Russian endings («желейку» finds «желейка») | 85 + 3/word |
+| `eliza` | reflection rules; **penalised** when it says «говоришь обо мне», when it repeats the last 3 turns, or repeats itself | 50 − penalties |
+| `markov-topic` | Markov seeded with the current topic, only in the language of the message | 60 (+15 if the topic word survives) |
+| `markov` | Markov from scratch, same language rule | 30 |
+
+There are deliberately **no scripted chat replies**: everything above that is not a
+counter comes out of memory or the corpus. The best candidate over 20 wins; if nothing scores, a phrase is generated in the
+language of the message. Markov generation is run with `*lang*` bound to that
+language, because `MARKOV_LANG` (and therefore the whole chain) otherwise stays
+on the UI default and answers English to Russian text.
+An answer that just echoes the question (or replays the previous answer from a
+candidate) is replaced by a memory/topic reply instead of being printed.
+
+Other context kept from v1.2:
+**`*ctx*`** last 8 turns, **topic** (length × recency, minus stop words,
+insults, praise), **`*topic-stack*`** last 5 themes, **counters** for insults
+and praise, tools `(ctx)` `(topic)` `(topics)`.
+
+## Languages (v1.1)## Languages (v1.1)
 
 The language is **data**, not code: `lang.lisp` holds one table per language
 (`:en`, `:ru`, `:zh`, `:ar`) with `:stop-words`, `:eliza-rules`, `:mirror-pairs`,
@@ -150,5 +182,6 @@ archive/       the old 4 MB Russian corpus, kept aside
 - [x] v0.9 personas: per-persona memory and generator
 - [x] v1.0 autonomy (on-disk goals/journal), creativity spikes, mark-fs integration
 - [x] v1.1 language layer: EN / RU / ZH / AR, one memory, one corpus, base corpus only
-- [ ] v1.2 ELIZA 2.0: ranked rules, wildcard captures, topic stack
-- [ ] v1.3 hybrid: ELIZA skeleton + Markov filler, winner logged for rule evolution
+- [x] v1.2 ELIZA 2.0: ranked rules, wildcard captures, topic stack
+- [x] v1.3 candidates + scores: Mark picks the source, ELIZA is not the boss
+- [ ] v1.4 log which source won each time, feed it back into the scores

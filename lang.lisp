@@ -30,6 +30,13 @@
 
 ;; stop words of ALL languages: memory is shared, so a Russian question must not be
 ;; judged by English stop words only
+(defun lang-text (key &rest args)
+  "the message for KEY as a string (no printing), so core can use it as an answer"
+  (let ((tpl (getf (lang-get :msgs) key)))
+    (cond ((null tpl) "")
+          (args (apply #'format nil tpl args))
+          (t tpl))))
+
 (defun lang-stop-all ()
   (let ((out '()))
     (dolist (code *lang-order*)
@@ -149,6 +156,7 @@
        :dream "dreamt: junk ~a · merged ~a · had ~a, now ~a~%"
        :yes "on"
        :no "off"
+       :dont-know "i don't know that yet"
        :banner "mark ~a — i learn on my own. !help — tools. (persona name) — persona. language en|ru|zh|ar — language.~%"
        :tool-hints (:remember "remember a pair: (remember question => answer)"
                     :recall "look up: (recall question)"
@@ -262,6 +270,7 @@
        :dream "🌙 снилось: мусора ~a · слито ~a · было ~a, стало ~a~%"
        :yes "вкл"
        :no "выкл"
+       :dont-know "не знаю такого"
        :banner "марк ~a — учусь сам. !help — инструменты. (persona я) — персонаж. language en|ru|zh|ar — язык.~%"
        :tool-hints (:remember "запомнить: (remember вопрос => ответ)"
                     :recall "поиск: (recall вопрос)"
@@ -364,6 +373,7 @@
        :dream "梦见了：垃圾 ~a · 合并 ~a · 原来 ~a，现在 ~a~%"
        :yes "开"
        :no "关"
+       :dont-know "我还不知道这个"
        :banner "马克 ~a — 我自己学习。!help — 工具。(persona 名字) — 角色。language en|ru|zh|ar — 语言。~%")))
 
   ;; ---------------------------------------------------------------- AR
@@ -430,6 +440,7 @@
        :dream "حلمت: مهملات ~a · دمج ~a · كان ~a، صار ~a~%"
        :yes "تشغيل"
        :no "إيقاف"
+       :dont-know "لا أعرف هذا بعد"
        :banner "مارك ~a — أتعلم بنفسي. !help — الأدوات. (persona الاسم) — شخصية. language en|ru|zh|ar — اللغة.~%")))))
 
 ;; CJK rules must match normalize() output, which has ONE space between every

@@ -6,6 +6,7 @@
 (defvar *memory-file* (merge-pathnames "memory.lisp" *load-pathname*))
 (defvar *self-dir* (uiop:pathname-directory-pathname *load-pathname*))
 (defvar *markov-script* (merge-pathnames "markov.py" *load-pathname*))
+(defvar *lexicon-script* (merge-pathnames "lexicon.py" *load-pathname*))
 
 ;; ---------- LANGUAGE (RU/EN as data; see lang.lisp) ----------
 (load (merge-pathnames "lang.lisp" *self-dir*))
@@ -112,6 +113,22 @@
            (write-char c o)
            (when (cjk-char-p c) (write-char #\Space o))))))))
 
+(defun text-lang (text)
+  "guess the language of a phrase by its script (nil when nothing is recognisable)"
+  (let ((cyr 0) (cjk 0) (arb 0) (lat 0))
+    (loop for c across text do
+      (let ((code (char-code c)))
+        (cond ((<= #x0400 code #x04FF) (incf cyr))
+              ((<= #x4E00 code #x9FFF) (incf cjk))
+              ((<= #x0600 code #x06FF) (incf arb))
+              ((or (<= 65 code 90) (<= 97 code 122)) (incf lat)))))
+    (let ((best (max cyr cjk arb lat)))
+      (cond ((zerop best) nil)
+            ((= best cyr) :ru)
+            ((= best cjk) :zh)
+            ((= best arb) :ar)
+            (t :en)))))
+
 (defun words (text)
   (remove-if (lambda (w) (member w (lang-stop-all) :test #'string=))
              (remove "" (uiop:split-string (normalize text) :separator '(#\Space)) :test #'string=)))
@@ -138,9 +155,16 @@
     (when (and best (>= best-score 1)) best)))
 
 (defun recall (q)
-  "find the best answer: first in persona memory (if any), then in the shared one"
+  "find the best answer: first in persona memory (if any), then in the shared one.
+If nothing matches, retry with the question translated through the parallel
+corpus (EN/RU/ZH/AR) so one shared memory works across all four languages."
   (or (recall-in q *persona-memory*)
-      (recall-in q *memory*)))
+      (recall-in q *memory*)
+      (let ((ex (lex-expand q)))
+        (when (and ex (not (string= ex "")))
+          (let ((q2 (concatenate 'string q " " ex)))
+            (or (recall-in q2 *persona-memory*)
+                (recall-in q2 *memory*)))))))
 
 (defun remember (q a &optional (conf 1.0) (verbose t))
   "remember a pair (overwrites the same question). if a persona is active — into its memory"
@@ -222,9 +246,8 @@
 active alphabet"
   (list (format nil "MARKOV_LANG=~a" (string-downcase (symbol-name *lang*)))))
 
-(defun improvise (&optional (seed "ага"))
-  "generate text with a markov chain (with temperature).
-if a persona is active — generate in its style from its corpus"
+(defun improvise-run (seed)
+  "one markov generation at the current temperature"
   (let ((args (if *persona*
                   (list "python3" (namestring *markov-script*) "persona-generate"
                         *persona* (or seed "ага") (format nil "~a" (effective-temperature)))
@@ -232,7 +255,30 @@ if a persona is active — generate in its style from its corpus"
                         (or seed "ага") (format nil "~a" (effective-temperature))))))
     (let ((out (uiop:run-program args :output :string :ignore-error-status t
                                  :environment (markov-env))))
-      (if (uiop:emptyp out) "..." (string-trim '(#\Newline #\Space) out)))))
+      (if (uiop:emptyp out) "" (string-trim '(#\Newline #\Space) out)))))
+
+(defun lex-expand (text)
+  "translate the words of a question into the active language, using the
+PARALLEL corpus as a dictionary (lexicon.py). empty string when it cannot guess."
+  (let* ((out (uiop:run-program (list "python3" (namestring *lexicon-script*) "expand"
+                                      (or text "") "all")
+                                :output :string :ignore-error-status t
+                                :environment (markov-env))))
+    (if (uiop:emptyp out) "" (string-trim '(#\Newline #\Space) out))))
+
+(defun improvise (&optional (seed "ага"))
+  "generate text with a markov chain (with temperature).
+if a persona is active — generate in its style from its corpus.
+
+An explicit seed is honoured strictly: a dead end returns an empty string (the
+caller decides what to say) instead of echoing the seed or jumping to a random
+phrase — a random phrase as an answer is worse than an honest i-don-t-know.
+An empty seed means say something of your own and starts from a random one."
+  (let* ((s (or seed ""))
+         (txt (improvise-run s)))
+    (cond ((string= s "") (if (string= txt "") "..." txt))
+          ((or (string= txt "") (string-equal txt s)) "")
+          (t txt))))
 
 (defun absorb (text)
   "absorb text into the corpus — learns from everything it hears"
@@ -253,6 +299,11 @@ if a persona is active — generate in its style from its corpus"
         (string= a "")
         (string-equal a "...")
         (string-equal (normalize q) (normalize a))
+        (and (> (length (normalize a)) 2)
+             (search (normalize a) (normalize q)))
+        ;; unrated guess with zero shared words: a markov phrase, not an answer
+        (and (< c 0.5)
+             (null (intersection (words q) (words a) :test #'string=)))
         (and (< c *dream-junk-conf*) (null (words q))))))
 
 (defun word-set (s)
@@ -538,10 +589,10 @@ brain — lisp (mark-fs/core.lisp) emits JSON, hands — python (fs_builder.py) 
         (when pos
           (rule-touch "eliza" (first rule))
           (let ((tail (string-trim " " (subseq norm (+ pos (length (first rule)))))))
+            ;; always formatted: a template with ~a and no tail used to be
+            ;; printed verbatim ("tell me more about ~a")
             (return-from eliza-reply
-              (if (string= tail "")
-                  (second rule)  ; rule without a tail — no substitution
-                  (format nil (second rule) (mirror tail))))))))))
+              (string-trim " " (format nil (second rule) (mirror tail))))))))))
 
 
 ;; ---------- RULES: LIFE AND DEATH (v0.7) ----------
@@ -1096,6 +1147,11 @@ learn=nil — don't absorb into the corpus (for selfchat, so it doesn't clutter 
                (run-tool (first tool) (second tool))
                nil)
              (progn
+               ;; answer in the language the user just wrote (the UI language
+               ;; only sets the default; a Russian phrase must not get an English reply)
+               (let ((det (text-lang l)))
+                 (when (and det (not (eq det *lang*)) (> (length (words-all l)) 0))
+                   (setf *lang* det)))
                ;; self-learning: everything it hears is absorbed (if learn)
                (when learn (absorb l))
                (let* ((hit (recall l))
@@ -1130,10 +1186,19 @@ learn=nil — don't absorb into the corpus (for selfchat, so it doesn't clutter 
                     el)
                    ;; markov guess
                    (t
-                    (let ((g (improvise (or (first (words l)) "ага"))))
+                    (let* ((g0 (improvise (or (first (words l)) "ага")))
+                           (g (cond ((not (string= g0 "")) g0)
+                                    ;; dead-end seed: say something of its own from
+                                    ;; the corpus (the noisy old behaviour, but it is
+                                    ;; NOT stored in memory)
+                                    (t (let ((n (improvise "")))
+                                         (if (or (string= n "") (string= n "..."))
+                                             (lang-text :dont-know)
+                                             n))))))
                       (incf *guess-count*)
                       (setf *last-q* l)
-                      (unless (or (string= g "") (string-equal g l))
-                        (remember l g 0.4 nil))
+                      ;; a markov phrase is NOT evidence of knowledge: storing it
+                      ;; filled memory with pairs like (алё => еще раз) that later
+                      ;; beat real answers. it only answers this turn.
                       (when verbose (format t "~a~%" g))
                       g)))))))))))

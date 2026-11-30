@@ -11,3 +11,10 @@ out/
 agent-state.lisp
 archive/
 *.ctx*.pkl
+lexicon.json
+*.elc
+__pycache__/
+corpus.txt
+corpus.txt.bak
+*.pkl
+lexicon.json

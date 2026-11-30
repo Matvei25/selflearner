@@ -13,6 +13,7 @@
 (load-macros)
 (load-codes)
 (load-personas)
+(load (merge-pathnames "eliza2.lisp" *load-pathname*))
 (load-agent-state)
 
 ;; escape newlines so the answer fits on a single line
