@@ -12,6 +12,11 @@
 (load-agent-state)
 (load (merge-pathnames "eliza2.lisp" *load-pathname*))
 
+;; глаза: чтение страниц через lynx. модуль необязательный — если его нет или он битый,
+;; чат должен продолжать работать, поэтому ошибка только печатается.
+(handler-case (load (merge-pathnames "plugins/lynx.lisp" *load-pathname*))
+  (error (e) (format *error-output* "lynx module skipped: ~a~%" e)))
+
 (say :banner *version*)
 
 (loop for line = (read-line *standard-input* nil nil) while line do
